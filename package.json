@@ -1,0 +1,23 @@
+{
+  "name": "gameforge",
+  "version": "0.1.0",
+  "description": "GameForge - an AI game studio: a Chief of Staff orchestrating a AAA-style team of Claude sub-agents.",
+  "scripts": {
+    "start": "tsx src/server.ts",
+    "demo": "GAMEFORGE_MOCK=1 tsx src/server.ts",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "express": "^5.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  },
+  "type": "module",
+  "private": true
+}

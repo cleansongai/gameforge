@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>GameForge</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<div id="demo-banner" class="demo-banner hidden">DEMO MODE · scripted agents, no API calls</div>
+
+<!-- ===================== LOGIN ===================== -->
+<section id="view-login" class="view hidden">
+  <div class="login-card">
+    <div class="brand big"><span class="logo">⚒</span> GameForge</div>
+    <p class="muted">Your AI game studio. A Chief of Staff and a full AAA-style team, building your game with you.</p>
+    <div class="tabs small">
+      <button class="tab active" data-auth="login">Log in</button>
+      <button class="tab" data-auth="register">Create account</button>
+    </div>
+    <form id="auth-form">
+      <label>Username<input name="username" autocomplete="username" required minlength="3" /></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required minlength="8" /></label>
+      <button class="btn primary wide" type="submit" id="auth-submit">Log in</button>
+      <p id="auth-error" class="error"></p>
+    </form>
+  </div>
+</section>
+
+<!-- ===================== SESSIONS ===================== -->
+<section id="view-sessions" class="view hidden">
+  <header class="topbar">
+    <div class="brand"><span class="logo">⚒</span> GameForge</div>
+    <div class="spacer"></div>
+    <span class="muted" id="whoami"></span>
+    <button class="btn ghost" id="btn-global-settings" title="Settings">⚙ Settings</button>
+    <button class="btn ghost" id="btn-logout">Log out</button>
+  </header>
+  <main class="sessions-main">
+    <h1>Your sessions</h1>
+    <p class="muted">Pick up where you left off, or start a new game.</p>
+    <div id="session-grid" class="session-grid"></div>
+  </main>
+</section>
+
+<!-- ===================== STUDIO ===================== -->
+<section id="view-studio" class="view hidden">
+  <header class="topbar">
+    <button class="btn ghost" id="btn-back" title="All sessions">←</button>
+    <div class="title-wrap">
+      <div class="game-title" id="game-title">Untitled</div>
+      <div class="stepper" id="stepper"></div>
+    </div>
+    <div class="spacer"></div>
+    <span class="pill" id="status-pill">idle</span>
+    <div class="spend" title="Spend against budget"><div class="spend-bar"><div id="spend-fill"></div></div><span id="spend-text">$0.00</span></div>
+    <button class="btn" id="btn-pause">Pause</button>
+    <button class="btn ghost" id="btn-settings" title="Settings">⚙</button>
+  </header>
+  <div class="studio-body">
+    <aside class="chat-panel">
+      <div class="panel-head"><span class="avatar cos">CoS</span><div><b>Chief of Staff</b><div class="muted tiny">Runs your studio</div></div></div>
+      <div id="approval" class="approval hidden"></div>
+      <div id="chat-log" class="chat-log"></div>
+      <form id="chat-form" class="chat-form">
+        <textarea id="chat-input" rows="3" placeholder="Talk to your Chief of Staff…  (Enter to send, Shift+Enter for a new line)"></textarea>
+        <button class="btn primary" type="submit">Send</button>
+      </form>
+    </aside>
+    <main class="work-panel">
+      <nav class="tabs" id="work-tabs">
+        <button class="tab active" data-tab="gdd">GDD</button>
+        <button class="tab" data-tab="board">Production</button>
+        <button class="tab" data-tab="team">Team</button>
+        <button class="tab" data-tab="files">Files</button>
+        <button class="tab" data-tab="play">▶ Play</button>
+        <button class="tab" data-tab="activity">Activity</button>
+      </nav>
+      <div class="tab-body" id="tab-gdd"></div>
+      <div class="tab-body hidden" id="tab-board"></div>
+      <div class="tab-body hidden" id="tab-team"></div>
+      <div class="tab-body hidden" id="tab-files">
+        <div class="files-wrap"><ul id="file-list" class="file-list"></ul><pre id="file-view" class="file-view muted">Select a file</pre></div>
+      </div>
+      <div class="tab-body hidden" id="tab-play">
+        <div class="play-bar"><button class="btn" id="btn-reload-game">↻ Reload</button><a class="btn ghost" id="btn-open-game" target="_blank" rel="noopener">Open in new tab</a><span class="muted tiny">Click the game to give it keyboard focus.</span></div>
+        <div id="game-errors" class="game-errors hidden"></div>
+        <iframe id="game-frame" class="game-frame" sandbox="allow-scripts" title="Game preview"></iframe>
+      </div>
+      <div class="tab-body hidden" id="tab-activity"><ul id="activity-log" class="activity-log"></ul></div>
+    </main>
+  </div>
+</section>
+
+<!-- ===================== MODALS ===================== -->
+<div id="modal" class="modal hidden"><div class="modal-card" id="modal-card"></div></div>
+
+<div id="safe-overlay" class="safe-overlay hidden">
+  <div class="safe-card">
+    <div class="safe-icon">🛟</div>
+    <h2 id="safe-title">Checkpointing…</h2>
+    <div id="safe-body" class="muted">Stopping every agent at a safe point and writing everything to disk.</div>
+    <button class="btn primary hidden" id="safe-close">Back to GameForge</button>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

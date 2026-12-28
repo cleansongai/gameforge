@@ -1,1 +1,106 @@
-# gameforge
+# ⚒ GameForge
+
+An AI game studio harness. A **Chief of Staff (CoS)** agent works with you, the Director, to build a Game Design Document. It then plans production and runs a **AAA-style team of 14 specialist sub-agents** across Design, Engineering, Art, Audio, QA and Release. Each specialist gets its own system prompt, its own skills and a task brief from the CoS.
+
+Built on the Claude API (TypeScript SDK). Runs locally: a Node server plus a web UI.
+
+## Quick start
+
+```bash
+npm install
+```
+
+**Try it free, with no API key.** Demo mode uses scripted agents that walk through the whole flow and build a small real game:
+
+```bash
+npm run demo
+```
+
+**Real mode** uses Claude. Sign in first:
+
+```bash
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+npm start
+```
+
+Then open http://127.0.0.1:4173 and create an account. Accounts are local to your machine.
+
+Defaults: every agent runs on `claude-opus-5-6`. The CoS uses effort `high` and specialists use `medium`. Each session has a **$25 budget cap**. You can change all of this per session in ⚙ Settings. Note that Claude Opus 5.6 needs your organization to have 30-day data retention. Under zero data retention, pick another model in Settings.
+
+## The flow
+
+1. **Log on.** Username and password, checked against scrypt hashes in `data/users.json`.
+2. **Pick a session** or start a new one. Every session resumes exactly where it stopped.
+3. **GDD.** Either **upload** your own GDD (markdown, text or PDF), which the CoS maps into the studio's 14 GDD sections before asking about the gaps, or **build one from scratch** in a guided interview, section by section, with smart defaults. You sign off at the **GDD gate**.
+4. **Production.** The CoS writes a milestone and task plan (you approve it at the **plan gate**). It then delegates tasks to specialists, running independent tasks **in parallel**, and reads every report. It also files follow-up tasks, runs a QA pass and asks you to sign off each **milestone**. You can watch progress on the Production board, the Team view and the live Activity feed. You can play the build in the **▶ Play** tab at any time. Runtime errors from the game show up there with a "Send to Chief of Staff" button.
+5. **EMERGENCY CHECKPOINT** (⚙ Settings, in a session or on the sessions page). Use it before restarting your computer or updating the app. It stops every agent at a safe point, puts unfinished tasks back in the queue, writes everything to disk and snapshots each live project to `checkpoints/`. Then it tells you **"Safe to close"**. When you're back, press **Resume**.
+   - Closing the app with Ctrl-C or SIGTERM, or logging out of the OS, runs the same checkpoint automatically.
+   - After a hard crash, the session is recovered on the next start and can be resumed.
+6. **Semi-autonomous by default.** You can set autonomy per session:
+   - **Supervised:** you approve every round of delegation.
+   - **Semi-autonomous:** the studio runs on its own and stops only at the GDD, plan and milestone gates.
+   - **Full:** gates are approved automatically.
+   - In every mode you can message the CoS mid-run. Your message is delivered at the next safe point. You can also Pause at any time.
+
+## The team
+
+| Department | Roles |
+|---|---|
+| Design | Lead Game Designer, Systems & Balance Designer, Level Designer, Narrative Designer, UX/UI Designer |
+| Engineering | Technical Director, Gameplay Programmer, AI Programmer, UI Programmer |
+| Art | Art Director, Technical Artist |
+| Audio | Audio Designer & Composer |
+| QA | QA Lead |
+| Release | Release Engineer |
+
+- **Roles** live in `src/roster.ts`: mission, files owned, role rules and skills.
+- **Skills** are markdown files in `skills/`. For example: `html5-game-architecture`, `game-feel`, `webaudio`, `qa-testing` and `production-planning`.
+- To add a skill, drop a new `.md` file into `skills/` and list it on a role.
+
+Each specialist gets workspace tools: list, read, write, edit, delete and search files, plus `check_project`. `check_project` runs a JS syntax check on every module, checks that each import resolves and each imported name is really exported, and checks that the entry point works. Specialists finish by calling `submit_report`.
+
+The default target is a **browser game**: HTML5 Canvas and vanilla ES modules, with no build step. That way it can be played right inside GameForge.
+
+## How the safety works
+
+- **Atomic writes everywhere.** Every write goes to a temp file, then fsync, then a rename. A forced quit can't leave a half-written file.
+- **Safe-point history.** The CoS conversation is saved only after a complete assistant turn *and* all of its tool results. If a stop happens mid-delegation:
+  - delegations that already finished keep their real reports;
+  - delegations still running get an "interrupted" result and go back to *pending*.
+  
+  The conversation on disk is therefore always valid to resume.
+- **Approval gates** hold the CoS's tool result until you answer. That state is persisted too, so a pending approval survives restarts.
+- **Untrusted paths.** Every file path a model supplies is confined to the session's workspace, symlinks included.
+- **Sandboxed preview.** The game preview runs in a sandboxed iframe with no access to the GameForge API. It is served behind a per-session secret URL.
+
+## Layout
+
+```
+src/server.ts     HTTP API, SSE, auth, game preview, signal handlers
+src/cos.ts        Chief of Staff loop, gates, delegation, checkpoints, session registry
+src/agents.ts     specialist sub-agent loop + workspace tools
+src/roster.ts     departments, roles, role system prompts
+src/llm.ts        Claude API calls (streaming, adaptive thinking, refusal fallbacks, compaction, caching), tool validation, cost tracking
+src/workspace.ts  confined file ops + check_project
+src/mock.ts       demo-mode scripted provider
+skills/           skill files loaded into agent prompts
+public/           web UI (vanilla JS)
+data/             users, sessions, workspaces, transcripts, checkpoints (git-ignored)
+```
+
+Each session's folder `data/sessions/<id>/` holds:
+- `session.json`: state;
+- `cos-history.json`: the CoS conversation;
+- `workspace/`: the game;
+- `agents/`: one transcript per specialist run;
+- `activity.jsonl`;
+- `checkpoints/`: the 5 most recent snapshots.
+
+## Configuration
+
+| Env var | Default | |
+|---|---|---|
+| `PORT` / `HOST` | `4173` / `127.0.0.1` | Bind address. Keep it on localhost: the auth is meant for a single machine. |
+| `GAMEFORGE_DATA` | `./data` | Where everything is stored |
+| `GAMEFORGE_MOCK` | unset | `1` = demo mode (`npm run demo`) |
+| `GAMEFORGE_DEMO_DELAY_MS` | `700` | Pacing of demo mode |
