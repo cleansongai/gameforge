@@ -475,63 +475,103 @@ $("#btn-global-settings").addEventListener("click", () => {
   $("#btn-emergency").addEventListener("click", emergencyCheckpoint);
 });
 
-// ===================================================================== Claude API hookup
+// ===================================================================== AI provider hookup
 function renderApiStatus() {
   const st = app.apiStatus;
   if (!st) return;
   for (const chip of $$(".mode-chip")) {
     chip.className = `mode-chip ${st.mode === "demo" ? "demo" : st.ready ? "ok" : "off"}`;
-    chip.textContent = st.mode === "demo" ? "Demo mode" : st.ready ? "● Claude API" : "○ Claude not connected";
+    chip.textContent = st.mode === "demo" ? "Demo mode" : st.ready ? `● ${st.label}` : st.mode === "claude" ? "○ Claude not connected" : "○ AI provider not set up";
   }
   $("#connect-card")?.classList.toggle("hidden", st.ready);
 }
 
 function apiBlock() {
-  const st = app.apiStatus;
-  return apiBlockHtml(st, keySourceText(st));
+  return apiBlockHtml(app.apiStatus);
 }
 
 function keySourceText(st) {
   return st.keySource === "app" ? `Saved in GameForge (${esc(st.keyHint)})` : st.keySource === "env" ? `From the ANTHROPIC_API_KEY environment variable (${esc(st.keyHint)})` : "No key yet";
 }
 
-function apiBlockHtml(st, source) {
-  return `<div class="api-block">
-    <h3>Claude API</h3>
-    <div class="mode-switch">
-      <label class="choice"><input type="radio" name="api-mode" value="claude" ${st.mode === "claude" ? "checked" : ""} ${st.demoForced ? "disabled" : ""} /><span><b>Claude</b><small>Real agents on your API key. Uses tokens; each session has a budget cap.</small></span></label>
-      <label class="choice"><input type="radio" name="api-mode" value="demo" ${st.mode === "demo" ? "checked" : ""} /><span><b>Demo</b><small>Scripted agents, no API calls, no cost. Good for a tour.</small></span></label>
+function presetOf(st, id) {
+  return st.presets.find((p) => p.id === id) ?? st.presets[st.presets.length - 1];
+}
+
+function openaiFields(st, presetId) {
+  const o = st.openai, p = presetOf(st, presetId);
+  const same = presetId === o.preset;
+  const keyNote = same && o.keyHint ? `Saved (${esc(o.keyHint)})` : p.needsKey ? "Required" : "Optional for local servers";
+  return `
+    <label>Provider<select id="oai-preset">${st.presets.map((x) => `<option value="${x.id}" ${x.id === presetId ? "selected" : ""}>${esc(x.label)}</option>`).join("")}</select></label>
+    ${p.hint ? `<p class="tiny muted">${esc(p.hint)}</p>` : ""}
+    <label>Base URL<input id="oai-base" spellcheck="false" value="${esc(same ? o.baseUrl : p.baseUrl)}" placeholder="https://…/v1" /></label>
+    <label>API key <span class="tiny muted">· ${keyNote}</span>
+      <input id="oai-key" type="password" autocomplete="off" spellcheck="false" placeholder="${same && o.keyHint ? "Paste a new key to replace the current one" : "Paste your key"}" /></label>
+    ${p.keyUrl ? `<p class="tiny muted">Get a key: <a href="${esc(p.keyUrl)}" target="_blank" rel="noopener">${esc(p.keyUrl.replace(/^https:\/\//, ""))}</a></p>` : ""}
+    <div class="row">
+      <label>Chief of Staff model<input id="oai-cos" list="oai-models" spellcheck="false" value="${esc(same ? o.cosModel : "")}" placeholder="Load models, then pick one" /></label>
+      <label>Specialist model<input id="oai-agent" list="oai-models" spellcheck="false" value="${esc(same ? o.agentModel : "")}" placeholder="Can be a cheaper model" /></label>
     </div>
-    ${st.demoForced ? `<p class="tiny warn-text">GameForge was started with --demo. Restart it without --demo to use Claude.</p>` : ""}
-    <div id="api-key-area" class="${st.mode === "demo" ? "hidden" : ""}">
-      <label>API key <span class="tiny muted" id="api-source">· ${source}</span>
+    <datalist id="oai-models"></datalist>
+    <div class="row">
+      <label>Input price ($ / 1M tokens)<input id="oai-pin" type="number" min="0" step="0.01" value="${same ? o.priceIn : 0}" /></label>
+      <label>Output price ($ / 1M tokens)<input id="oai-pout" type="number" min="0" step="0.01" value="${same ? o.priceOut : 0}" /></label>
+    </div>
+    <p class="tiny muted">Prices let each session's budget cap track spend. Leave them at 0 and spend isn't counted.</p>
+    <div class="row-btns">
+      <button class="btn primary" id="btn-oai-save">Save &amp; use</button>
+      <button class="btn" id="btn-oai-models">Load models</button>
+      ${same && o.keyHint ? `<button class="btn ghost" id="btn-oai-clear">Remove saved key</button>` : ""}
+    </div>`;
+}
+
+function apiBlockHtml(st) {
+  const choice = (value, title, text) =>
+    `<label class="choice"><input type="radio" name="api-mode" value="${value}" ${st.mode === value ? "checked" : ""} ${st.demoForced && value !== "demo" ? "disabled" : ""} /><span><b>${title}</b><small>${text}</small></span></label>`;
+  return `<div class="api-block">
+    <h3>AI provider</h3>
+    <div class="mode-switch three">
+      ${choice("claude", "Claude", "Best results. Real agents on your Claude API key.")}
+      ${choice("openai", "OpenAI-compatible", "OpenCode, OpenRouter, OpenAI, Ollama, LM Studio…")}
+      ${choice("demo", "Demo", "Scripted agents, no API calls, no cost.")}
+    </div>
+    ${st.demoForced ? `<p class="tiny warn-text">GameForge was started with --demo. Restart it without --demo to use a real AI provider.</p>` : ""}
+    <div id="api-claude-area" class="${st.mode === "claude" ? "" : "hidden"}">
+      <label>Claude API key <span class="tiny muted" id="api-source">· ${keySourceText(st)}</span>
         <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="${st.keyHint ? "Paste a new key to replace the current one" : "sk-ant-api03-…"}" /></label>
       <div class="row-btns">
         <button class="btn primary" id="btn-key-save">Save key</button>
         <button class="btn" id="btn-key-test">Test connection</button>
         ${st.keySource === "app" ? `<button class="btn ghost" id="btn-key-clear">Remove saved key</button>` : ""}
       </div>
-      <p id="api-msg" class="tiny"></p>
-      <p class="tiny muted">Get a key in the Claude Console: <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com → API keys</a>. The key is stored only in <code>data/app-settings.json</code> on this computer and is never shown again in the app.</p>
+      <p class="tiny muted">Get a key in the Claude Console: <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com → API keys</a>.</p>
     </div>
+    <div id="api-openai-area" class="${st.mode === "openai" ? "" : "hidden"}">${openaiFields(st, st.openai.preset)}</div>
+    <p id="api-msg" class="tiny"></p>
+    <p class="tiny muted">Keys are stored only in <code>data/app-settings.json</code> on this computer and are never shown again in the app.</p>
   </div>`;
 }
 
-function wireApiBlock(onChange) {
+function wireApiBlock() {
   const msg = (text, ok) => { const el = $("#api-msg"); el.textContent = text; el.className = `tiny ${ok ? "ok-text" : "warn-text"}`; };
-  const refresh = async (st) => {
+  const refresh = (st) => {
     app.apiStatus = st;
     renderApiStatus();
     const src = $("#api-source");
     if (src) src.textContent = `· ${keySourceText(st)}`;
-    onChange?.();
   };
   for (const r of $$('input[name="api-mode"]')) r.addEventListener("change", async () => {
+    $("#api-claude-area").classList.toggle("hidden", r.value !== "claude");
+    $("#api-openai-area").classList.toggle("hidden", r.value !== "openai");
+    msg("", true);
     try {
-      await refresh(await api("/api/api-settings", { method: "PUT", body: { mode: r.value } }));
-      $("#api-key-area").classList.toggle("hidden", r.value === "demo");
+      refresh(await api("/api/api-settings", { method: "PUT", body: { mode: r.value } }));
+      if (r.value === "openai" && !app.apiStatus.ready) msg("Pick a provider, paste its key, load its models and choose one, then press Save & use.", true);
     } catch (err) { toast(err.message); }
   });
+
+  // ----- Claude
   $("#btn-key-save")?.addEventListener("click", async () => {
     const key = $("#api-key").value.trim();
     if (!key) return msg("Paste your API key first.", false);
@@ -539,7 +579,7 @@ function wireApiBlock(onChange) {
     const t = await api("/api/api-settings/test", { body: { apiKey: key } }).catch((e) => ({ ok: false, message: e.message }));
     if (!t.ok) return msg(t.message, false);
     try {
-      await refresh(await api("/api/api-settings", { method: "PUT", body: { apiKey: key, mode: "claude" } }));
+      refresh(await api("/api/api-settings", { method: "PUT", body: { apiKey: key, mode: "claude" } }));
       $("#api-key").value = "";
       msg(`Saved. ${t.message}`, true);
     } catch (err) { msg(err.message, false); }
@@ -551,8 +591,58 @@ function wireApiBlock(onChange) {
     msg(t.message, t.ok);
   });
   $("#btn-key-clear")?.addEventListener("click", async () => {
-    if (!confirm("Remove the saved API key from this computer?")) return;
-    await refresh(await api("/api/api-settings", { method: "PUT", body: { clearKey: true } }));
+    if (!confirm("Remove the saved Claude API key from this computer?")) return;
+    refresh(await api("/api/api-settings", { method: "PUT", body: { clearKey: true } }));
+    openApiSettings();
+  });
+
+  // ----- OpenAI-compatible
+  wireOpenAI(msg, refresh);
+}
+
+function wireOpenAI(msg, refresh) {
+  const form = () => ({
+    preset: $("#oai-preset").value,
+    baseUrl: $("#oai-base").value.trim(),
+    apiKey: $("#oai-key").value.trim() || undefined,
+    cosModel: $("#oai-cos").value.trim(),
+    agentModel: $("#oai-agent").value.trim(),
+    priceIn: Number($("#oai-pin").value) || 0,
+    priceOut: Number($("#oai-pout").value) || 0,
+  });
+  const fillModels = (models) => {
+    $("#oai-models").innerHTML = models.map((m) => `<option value="${esc(m)}"></option>`).join("");
+    if (models.length && !$("#oai-cos").value) $("#oai-cos").value = models[0];
+    if (models.length && !$("#oai-agent").value) $("#oai-agent").value = $("#oai-cos").value;
+  };
+  $("#oai-preset").addEventListener("change", () => {
+    $("#api-openai-area").innerHTML = openaiFields(app.apiStatus, $("#oai-preset").value);
+    msg("", true);
+    wireOpenAI(msg, refresh);
+  });
+  $("#btn-oai-models").addEventListener("click", async () => {
+    msg("Connecting…", true);
+    const { cosModel, agentModel, ...rest } = form();
+    const r = await api("/api/api-settings/openai-models", { body: rest }).catch((e) => ({ ok: false, models: [], message: e.message }));
+    fillModels(r.models);
+    msg(r.models.length ? `${r.message} Pick models above (start typing to filter).` : r.message, r.models.length > 0);
+  });
+  $("#btn-oai-save").addEventListener("click", async () => {
+    const f = form();
+    if (!f.cosModel || !f.agentModel) return msg("Choose a Chief of Staff model and a specialist model (Load models lists them).", false);
+    msg("Checking the connection…", true);
+    const r = await api("/api/api-settings/openai-models", { body: f }).catch((e) => ({ ok: false, models: [], message: e.message }));
+    // A server with no model list (some local servers) is fine; a failed connection isn't.
+    if (!r.ok && !(r.models.length === 0 && /Connected/.test(r.message))) return msg(r.message, false);
+    try {
+      refresh(await api("/api/api-settings", { method: "PUT", body: { mode: "openai", openai: f } }));
+      $("#oai-key").value = "";
+      msg(`Saved. Agents now run on ${f.cosModel}${f.agentModel !== f.cosModel ? ` (specialists: ${f.agentModel})` : ""}.`, true);
+    } catch (err) { msg(err.message, false); }
+  });
+  $("#btn-oai-clear")?.addEventListener("click", async () => {
+    if (!confirm("Remove the saved key for this provider from this computer?")) return;
+    refresh(await api("/api/api-settings", { method: "PUT", body: { openai: { clearKey: true } } }));
     openApiSettings();
   });
 }
@@ -592,7 +682,7 @@ $("#btn-settings").addEventListener("click", async () => {
         <label>Specialist model<select name="agentModel">${opt(MODELS, st.agentModel)}</select></label>
         <label>Specialist effort<select name="agentEffort">${opt(EFFORTS, st.agentEffort)}</select></label>
       </div>
-      <p class="tiny muted">Models run on your Claude API key (<a href="#" data-open-api>${app.apiStatus.mode === "demo" ? "currently Demo mode" : "change"}</a>). Claude Opus 5.6 needs your organization to have 30-day data retention; if a request is refused for that, pick another model.</p>
+      <p class="tiny muted">${app.apiStatus.mode === "openai" ? `<b>These model choices are not used right now:</b> agents run on ${esc(app.apiStatus.label)} (<a href="#" data-open-api>change</a>).` : `Models run on your Claude API key (<a href="#" data-open-api>${app.apiStatus.mode === "demo" ? "currently Demo mode" : "change"}</a>).`} Claude Opus 5.6 needs your organization to have 30-day data retention; if a request is refused for that, pick another model.</p>
       <p class="tiny muted">Spent so far: $${s.usage.costUsd.toFixed(2)} over ${s.usage.calls} model calls (${(s.usage.inputTokens / 1000).toFixed(0)}k in / ${(s.usage.outputTokens / 1000).toFixed(0)}k out, ${(s.usage.cacheReadTokens / 1000).toFixed(0)}k cached).</p>
       <div class="modal-actions"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div>
     </form>

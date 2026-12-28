@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { installDevReload } from "./dev.js";
 import { Studio, type SessionRunner } from "./cos.js";
 import { DEFAULT_MODEL, type ContentBlock } from "./llm.js";
-import { ApiConfig } from "./apiconfig.js";
+import { ApiConfig, type OpenAIChange } from "./apiconfig.js";
 import { closeAll, subscribe } from "./events.js";
 import { activityFile, DATA_DIR, isValidId, listSessionIds, loadSession, readJsonSync, sessionDir, writeFileAtomic, writeJson } from "./store.js";
 import { DEPARTMENTS, ROLES } from "./roster.js";
@@ -82,14 +82,38 @@ app.get("/api/api-settings", (_req, res) => {
 });
 
 app.put("/api/api-settings", wrap(async (req, res) => {
-  const b = req.body as { apiKey?: unknown; clearKey?: unknown; mode?: unknown };
+  const b = req.body as { apiKey?: unknown; clearKey?: unknown; mode?: unknown; openai?: unknown };
   res.json(
     await api.update({
       apiKey: typeof b.apiKey === "string" ? b.apiKey : undefined,
       clearKey: b.clearKey === true,
-      mode: b.mode === "demo" || b.mode === "claude" ? b.mode : undefined,
+      mode: b.mode === "demo" || b.mode === "claude" || b.mode === "openai" ? b.mode : undefined,
+      openai: openaiChange(b.openai),
     }),
   );
+}));
+
+function openaiChange(v: unknown): OpenAIChange | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const o = v as Record<string, unknown>;
+  const str = (k: string) => (typeof o[k] === "string" ? (o[k] as string) : undefined);
+  const num = (k: string) => (typeof o[k] === "number" ? (o[k] as number) : undefined);
+  return {
+    preset: str("preset"),
+    baseUrl: str("baseUrl"),
+    apiKey: str("apiKey"),
+    clearKey: o.clearKey === true,
+    cosModel: str("cosModel"),
+    agentModel: str("agentModel"),
+    priceIn: num("priceIn"),
+    priceOut: num("priceOut"),
+    maxTokens: num("maxTokens"),
+  };
+}
+
+// Lists an OpenAI-compatible provider's models (also checks the URL and key), with unsaved form values.
+app.post("/api/api-settings/openai-models", wrap(async (req, res) => {
+  res.json(await api.openaiModels(openaiChange(req.body)));
 }));
 
 // Tests the saved key, or a key typed into the form before saving it.
@@ -136,7 +160,7 @@ app.get("/api/sessions", (_req, res) => {
 });
 
 app.post("/api/sessions", wrap(async (req, res) => {
-  if (!api.status().ready) throw new Error("Connect your Claude API key first (⚙ Settings → Claude API), or switch to Demo mode.");
+  if (!api.status().ready) throw new Error("Connect an AI provider first (⚙ Settings → AI provider), or switch to Demo mode.");
   const mode = req.body.mode === "upload" ? "upload" : "scratch";
   const autonomy: Autonomy = ["supervised", "semi", "full"].includes(req.body.autonomy) ? req.body.autonomy : "semi";
   const runner = await studio.create(LOCAL_OWNER, String(req.body.title ?? "").slice(0, 80), autonomy);
@@ -327,7 +351,9 @@ const server = app.listen(PORT, HOST, () => {
   console.log(
     st.mode === "demo"
       ? "Mode: DEMO (scripted agents, no API calls)"
-      : st.keySource === "none"
+      : st.mode === "openai"
+        ? `Mode: ${st.label} at ${st.openai.baseUrl}${st.ready ? "" : " - not set up yet; finish it in Settings → AI provider"}`
+        : st.keySource === "none"
         ? "Mode: Claude API - no key yet. Open the app and paste your key in Settings → Claude API."
         : `Mode: Claude API (key ${st.keyHint} from ${st.keySource === "app" ? "GameForge settings" : "ANTHROPIC_API_KEY"})`,
   );

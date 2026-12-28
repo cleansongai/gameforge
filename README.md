@@ -26,7 +26,18 @@ Open http://127.0.0.1:4173. Click **Connect Claude API** (or ⚙ Settings → Cl
 - The key is stored only on your computer, in `data/app-settings.json`, readable only by your user account. The app never sends it back to the browser.
 - To remove the key, use **Remove saved key** in Settings.
 - If `ANTHROPIC_API_KEY` is set in the environment, GameForge uses it whenever no key has been saved in the app.
-- You can switch between **Claude** and **Demo** mode in Settings at any time, without restarting.
+- You can switch between **Claude**, **OpenAI-compatible** and **Demo** mode in Settings at any time, without restarting.
+
+**OpenAI-compatible providers** also work: OpenCode Zen, OpenRouter, OpenAI, Ollama, LM Studio, or any server with a `/chat/completions` endpoint that supports tool calls.
+1. In ⚙ Settings → AI provider, pick **OpenAI-compatible** and choose a preset (or **Other** and type the base URL).
+2. Paste the key. Local servers such as Ollama don't need one.
+3. Press **Load models**, then pick a Chief of Staff model and a specialist model.
+4. Optionally enter the model's price per million tokens, so each session's budget cap can track spend. At 0, spend isn't counted.
+5. Press **Save & use**.
+
+For OpenCode Zen, create a key in the [OpenCode Console](https://opencode.ai/console), and pick models that OpenCode serves on its chat-completions endpoint (Kimi, GLM, DeepSeek, Qwen and others).
+
+Claude gives the best results: on other providers GameForge can't use adaptive thinking, server-side context compaction, prompt-cache hints or PDF reading. Very long sessions may hit the model's context limit, and uploaded PDF GDDs are skipped, so upload markdown or text instead. Pick strong models with reliable tool calling; small local models often can't drive a whole studio.
 
 **Develop with live reload** (always-on dev server):
 
@@ -47,7 +58,7 @@ Defaults: every agent runs on `claude-opus-5-6`. The CoS uses effort `high` and 
 
 ## The flow
 
-1. **Open GameForge.** There is no sign-in. On first run, connect your Claude API key or pick Demo mode.
+1. **Open GameForge.** There is no sign-in. On first run, connect an AI provider (a Claude API key, or an OpenAI-compatible provider such as OpenCode) or pick Demo mode.
 2. **Pick a session** or start a new one. Every session resumes exactly where it stopped.
 3. **GDD.** Either **upload** your own GDD (markdown, text or PDF), which the CoS maps into the studio's 14 GDD sections before asking about the gaps, or **build one from scratch** in a guided interview, section by section, with smart defaults. You sign off at the **GDD gate**.
 4. **Production.** The CoS writes a milestone and task plan (you approve it at the **plan gate**). It then delegates tasks to specialists, running independent tasks **in parallel**, and reads every report. It also files follow-up tasks, runs a QA pass and asks you to sign off each **milestone**. You can watch progress on the Production board, the Team view and the live Activity feed. You can play the build in the **▶ Play** tab at any time. Runtime errors from the game show up there with a "Send to Chief of Staff" button.
@@ -102,7 +113,8 @@ src/server.ts     HTTP API, SSE, auth, game preview, signal handlers
 src/cos.ts        Chief of Staff loop, gates, delegation, checkpoints, session registry
 src/agents.ts     specialist sub-agent loop + workspace tools
 src/roster.ts     departments, roles, role system prompts
-src/apiconfig.ts  Claude API key storage, Claude/Demo mode switch, connection test
+src/apiconfig.ts  AI provider settings: key storage, Claude/OpenAI-compatible/Demo switch, connection tests
+src/openai.ts     OpenAI-compatible provider: translates the studio's conversations to /chat/completions
 src/llm.ts        Claude API calls (streaming, adaptive thinking, refusal fallbacks, compaction, caching), tool validation, cost tracking
 src/workspace.ts  confined file ops + check_project
 src/mock.ts       demo-mode scripted provider

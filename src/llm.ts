@@ -1,6 +1,7 @@
 // Claude API layer: one streaming call helper shared by the Chief of Staff and
 // every sub-agent, plus a generic tool loop the sub-agents run in.
 import Anthropic from "@anthropic-ai/sdk";
+import { OpenAICompatError } from "./openai.js";
 import { z } from "zod";
 import type { Usage } from "./types.js";
 
@@ -160,9 +161,16 @@ const PRICES: Record<string, [number, number, number, number]> = {
   "claude-fable-5-2": [8, 40, 0.2, 10],
 };
 
+/** Prices for non-Claude models, set from Settings ($ per million input/output tokens). */
+const EXTRA_PRICES = new Map<string, [number, number, number, number]>();
+export function setExtraPrice(model: string, input: number, output: number): void {
+  EXTRA_PRICES.set(model, [input, output, input / 4, input]);
+}
+
 export function addUsage(total: Usage, model: string, msg: ModelMessage): number {
   const u = msg.usage;
-  const p = PRICES[model] ?? PRICES[DEFAULT_MODEL];
+  // Cost follows the model that actually answered (it differs from the session's Claude model on other providers).
+  const p = PRICES[msg.model] ?? EXTRA_PRICES.get(msg.model) ?? PRICES[model] ?? PRICES[DEFAULT_MODEL];
   const input = u.input_tokens ?? 0;
   const output = u.output_tokens ?? 0;
   const cr = u.cache_read_input_tokens ?? 0;
@@ -196,6 +204,7 @@ export function toolUses(msg: ModelMessage): ToolUseBlock[] {
 // ---------- errors ----------
 /** Errors no retry can fix: the studio should stop and tell the Director. */
 export function isFatalApiError(err: unknown): boolean {
+  if (err instanceof OpenAICompatError) return err.status === 401 || err.status === 403 || err.status === 404;
   return (
     err instanceof Anthropic.AuthenticationError ||
     err instanceof Anthropic.PermissionDeniedError ||
@@ -207,6 +216,14 @@ export function isFatalApiError(err: unknown): boolean {
 /** Turn an SDK error into one plain sentence that says what to do. */
 export function describeApiError(err: unknown, model?: string): string {
   const detail = err instanceof Error ? err.message : String(err);
+  if (err instanceof OpenAICompatError) {
+    if (err.status === 401) return `The AI provider rejected the API key. Open Settings → AI provider and check the key. (${detail})`;
+    if (err.status === 403) return `The AI provider refused access${model ? ` to ${model}` : ""}. Check the key's plan or credits. (${detail})`;
+    if (err.status === 404) return `The AI provider couldn't find the model or the endpoint. Check the base URL and model names in Settings → AI provider. (${detail})`;
+    if (err.status === 429) return `The AI provider is rate-limiting this key (or credits ran out). Wait a minute, then press Resume. (${detail})`;
+    if (err.status === null) return `${detail}. Check the base URL in Settings → AI provider, then press Resume.`;
+    return `AI provider error: ${detail}`;
+  }
   if (err instanceof Anthropic.AuthenticationError)
     return "Claude rejected the API key. Open Settings → Claude API and paste a valid key.";
   if (err instanceof Anthropic.PermissionDeniedError)
