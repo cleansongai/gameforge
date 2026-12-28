@@ -577,12 +577,41 @@ function closeModal() {
 $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
 
+// ===================================================================== dev live reload
+// Only active under `npm run dev`. CSS edits are swapped in place; other UI edits
+// reload the page; a server restart (backend edit) reloads once it is back up.
+function startDevReload() {
+  if (window.__gfDev) return;
+  window.__gfDev = true;
+  const badge = document.createElement("div");
+  badge.className = "dev-badge";
+  document.body.appendChild(badge);
+  const set = (text, cls) => { badge.textContent = text; badge.className = `dev-badge ${cls}`; };
+  let bootId = null;
+  const es = new EventSource("/__dev/events");
+  es.addEventListener("hello", (e) => {
+    const id = JSON.parse(e.data).bootId;
+    if (bootId && bootId !== id) return location.reload();
+    bootId = id;
+    set("⚡ live reload", "ok");
+  });
+  es.addEventListener("change", (e) => {
+    const { kind } = JSON.parse(e.data);
+    if (kind !== "css") return location.reload();
+    for (const link of $$('link[rel="stylesheet"]')) link.href = link.href.split("?")[0] + "?v=" + Date.now();
+    set("⚡ CSS updated", "ok");
+    setTimeout(() => set("⚡ live reload", "ok"), 1200);
+  });
+  es.onerror = () => set("⟳ server restarting…", "wait");
+}
+
 // ===================================================================== boot
 async function boot() {
   const me = await api("/api/me");
   app.user = me.user;
   app.demo = me.demo;
   $("#demo-banner").classList.toggle("hidden", !me.demo);
+  if (me.dev) startDevReload();
   if (!app.user) return show("login");
   const m = location.hash.match(/^#\/s\/([a-z0-9-]+)/);
   if (m) {

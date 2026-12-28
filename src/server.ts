@@ -2,12 +2,14 @@ import express from "express";
 import path from "node:path";
 import fs from "node:fs";
 import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { installDevReload } from "./dev.js";
 import { clearTokenCookie, login, logout, readToken, register, requireAuth, setTokenCookie, userFromRequest } from "./auth.js";
 import { Studio, type SessionRunner } from "./cos.js";
 import { ClaudeProvider, type ContentBlock, type ModelProvider } from "./llm.js";
 import { DemoProvider } from "./mock.js";
 import { closeAll, subscribe } from "./events.js";
-import { activityFile, DATA_DIR, isValidId, readJsonSync, sessionDir, writeFileAtomic, writeJson } from "./store.js";
+import { activityFile, DATA_DIR, isValidId, listSessionIds, loadSession, readJsonSync, sessionDir, writeFileAtomic, writeJson } from "./store.js";
 import { DEPARTMENTS, ROLES } from "./roster.js";
 import { loadSkills } from "./skills.js";
 import { gddToMarkdown } from "./gdd.js";
@@ -15,7 +17,11 @@ import type { Autonomy, SessionSettings } from "./types.js";
 
 const PORT = Number(process.env.PORT ?? 4173);
 const HOST = process.env.HOST ?? "127.0.0.1";
-const DEMO = process.env.GAMEFORGE_MOCK === "1";
+const argv = process.argv.slice(2);
+const DEMO = process.env.GAMEFORGE_MOCK === "1" || argv.includes("--demo");
+// Dev mode: live browser reload, and sessions stopped by a code-change restart resume on their own.
+const DEV = process.env.GAMEFORGE_DEV === "1" || argv.includes("--dev");
+const DEV_RESTART_REASON = "Dev server restart";
 
 const provider: ModelProvider = DEMO ? new DemoProvider() : new ClaudeProvider();
 const studio = new Studio(provider);
@@ -64,7 +70,7 @@ app.post("/api/logout", wrap(async (req, res) => {
 }));
 app.get("/api/me", (req, res) => {
   const user = userFromRequest(req);
-  res.json({ user, demo: DEMO });
+  res.json({ user, demo: DEMO, dev: DEV });
 });
 
 // ---------------------------------------------------------------- studio info
@@ -285,13 +291,31 @@ app.use("/play/:id/:key", (req, res, next) => {
 });
 
 // ---------------------------------------------------------------- UI
-const here = path.dirname(new URL(import.meta.url).pathname);
-app.use(express.static(path.resolve(here, "..", "public")));
+const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
+if (DEV) installDevReload(app, PUBLIC_DIR);
+app.use(express.static(PUBLIC_DIR));
 
 const server = app.listen(PORT, HOST, () => {
   console.log(`GameForge running at http://${HOST}:${PORT}${DEMO ? "  [DEMO MODE: scripted agents, no API calls]" : ""}`);
   if (recovered.length) console.log(`Recovered ${recovered.length} session(s) that were running when GameForge last stopped.`);
+  if (DEV) {
+    console.log("[dev] live reload on: edits to public/ reload the browser; edits to src/ or skills/ restart the server.");
+    void resumeAfterDevRestart();
+  }
 });
+
+// A code change restarts the dev server mid-run. Sessions that were working when
+// that happened pick up again by themselves, so the studio feels always-on.
+async function resumeAfterDevRestart(): Promise<void> {
+  for (const id of listSessionIds()) {
+    const s = loadSession(id);
+    if (s?.status !== "checkpointed" || !s.lastCheckpoint?.wasRunning || !s.lastCheckpoint.reason.startsWith(DEV_RESTART_REASON)) continue;
+    const runner = studio.get(id);
+    if (!runner) continue;
+    await runner.resume().catch((err) => console.error(`[dev] could not resume ${id}:`, err));
+    console.log(`[dev] resumed "${s.title}"`);
+  }
+}
 
 // Closing the terminal / restarting the machine sends SIGTERM/SIGINT/SIGHUP:
 // run the same emergency checkpoint before exiting.
@@ -302,7 +326,9 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     shuttingDown = true;
     console.log(`\n${sig}: running emergency checkpoint...`);
     try {
-      const r = await studio.checkpointAll(`Automatic checkpoint on ${sig} (app closing)`);
+      // tsx watch restarts the dev server with SIGTERM; Ctrl-C (SIGINT) is a real stop.
+      const reason = DEV && sig === "SIGTERM" ? `${DEV_RESTART_REASON} (code changed)` : `Automatic checkpoint on ${sig} (app closing)`;
+      const r = await studio.checkpointAll(reason);
       console.log(`Checkpointed ${r.length} live session(s). Safe to close.`);
     } catch (err) {
       console.error("Checkpoint failed:", err);

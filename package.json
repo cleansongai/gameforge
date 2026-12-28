@@ -4,7 +4,9 @@
   "description": "GameForge - an AI game studio: a Chief of Staff orchestrating a AAA-style team of Claude sub-agents.",
   "scripts": {
     "start": "tsx src/server.ts",
-    "demo": "GAMEFORGE_MOCK=1 tsx src/server.ts",
+    "demo": "tsx src/server.ts --demo",
+    "dev": "tsx watch --clear-screen=false --include \"skills/**/*.md\" src/server.ts --dev",
+    "dev:demo": "tsx watch --clear-screen=false --include \"skills/**/*.md\" src/server.ts --dev --demo",
     "typecheck": "tsc"
   },
   "dependencies": {

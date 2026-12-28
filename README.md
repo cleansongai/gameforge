@@ -23,6 +23,19 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 npm start
 ```
 
+**Develop with live reload** (always-on dev server):
+
+```bash
+npm run dev        # real mode
+npm run dev:demo   # demo mode
+```
+
+In dev mode:
+- **CSS edits** in `public/` are swapped into the open page without a reload.
+- **Other UI edits** in `public/` reload the browser.
+- **Edits in `src/` or `skills/`** restart the server. Any session that was working is checkpointed first, then resumes by itself once the server is back, and the browser reloads on its own.
+- A badge in the bottom-right corner shows the live-reload status.
+
 Then open http://127.0.0.1:4173 and create an account. Accounts are local to your machine.
 
 Defaults: every agent runs on `claude-opus-5-6`. The CoS uses effort `high` and specialists use `medium`. Each session has a **$25 budget cap**. You can change all of this per session in ⚙ Settings. Note that Claude Opus 5.6 needs your organization to have 30-day data retention. Under zero data retention, pick another model in Settings.
@@ -83,6 +96,7 @@ src/roster.ts     departments, roles, role system prompts
 src/llm.ts        Claude API calls (streaming, adaptive thinking, refusal fallbacks, compaction, caching), tool validation, cost tracking
 src/workspace.ts  confined file ops + check_project
 src/mock.ts       demo-mode scripted provider
+src/dev.ts        dev-mode live reload
 skills/           skill files loaded into agent prompts
 public/           web UI (vanilla JS)
 data/             users, sessions, workspaces, transcripts, checkpoints (git-ignored)
@@ -102,5 +116,6 @@ Each session's folder `data/sessions/<id>/` holds:
 |---|---|---|
 | `PORT` / `HOST` | `4173` / `127.0.0.1` | Bind address. Keep it on localhost: the auth is meant for a single machine. |
 | `GAMEFORGE_DATA` | `./data` | Where everything is stored |
-| `GAMEFORGE_MOCK` | unset | `1` = demo mode (`npm run demo`) |
+| `GAMEFORGE_MOCK` | unset | `1` = demo mode (same as the `--demo` flag) |
+| `GAMEFORGE_DEV` | unset | `1` = dev mode with live reload (same as the `--dev` flag) |
 | `GAMEFORGE_DEMO_DELAY_MS` | `700` | Pacing of demo mode |
