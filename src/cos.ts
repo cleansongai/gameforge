@@ -20,6 +20,7 @@ import {
   toApiTool,
   toolUses,
   DEFAULT_MODEL,
+  describeApiError,
   type ApiTool,
   type ContentBlock,
   type ModelProvider,
@@ -358,8 +359,8 @@ export class SessionRunner {
       .catch(async (err) => {
         if (err instanceof AbortedError || signal.aborted) return;
         this.state.status = "error";
-        this.state.statusDetail = err instanceof Error ? err.message : String(err);
-        this.chat("system", `⚠️ The studio hit an error: ${this.state.statusDetail}. Fix the cause (e.g. credentials or budget) and press Resume.`);
+        this.state.statusDetail = describeApiError(err, this.state.settings.cosModel);
+        this.chat("system", `⚠️ ${this.state.statusDetail} Then press Resume to carry on.`);
         await this.activity("System", "error", this.state.statusDetail);
       })
       .finally(async () => {
@@ -834,10 +835,10 @@ export class Studio {
     return r;
   }
 
-  list(owner: string): SessionState[] {
+  list(): SessionState[] {
     return listSessionIds()
       .map((id) => this.runners.get(id)?.state ?? loadSession(id))
-      .filter((s): s is SessionState => !!s && s.owner === owner)
+      .filter((s): s is SessionState => !!s)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 

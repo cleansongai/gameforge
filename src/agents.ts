@@ -6,6 +6,8 @@ import {
   AbortedError,
   addUsage,
   callModel,
+  describeApiError,
+  isFatalApiError,
   defineTool,
   runToolCalls,
   textOf,
@@ -227,7 +229,11 @@ Start by looking at the files you need, then do the work, then call submit_repor
     if (report) outcome = "completed";
   } catch (err) {
     if (err instanceof AbortedError || ctx.signal.aborted) outcome = "interrupted";
-    else {
+    else if (isFatalApiError(err)) {
+      // A bad key or model access stops the whole studio; re-queue rather than fail the task.
+      outcome = "interrupted";
+      ctx.log("error", describeApiError(err, session.settings.agentModel));
+    } else {
       outcome = "error";
       ctx.log("error", err instanceof Error ? err.message : String(err));
     }

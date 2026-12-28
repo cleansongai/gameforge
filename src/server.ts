@@ -4,10 +4,9 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { installDevReload } from "./dev.js";
-import { clearTokenCookie, login, logout, readToken, register, requireAuth, setTokenCookie, userFromRequest } from "./auth.js";
 import { Studio, type SessionRunner } from "./cos.js";
-import { ClaudeProvider, type ContentBlock, type ModelProvider } from "./llm.js";
-import { DemoProvider } from "./mock.js";
+import { DEFAULT_MODEL, type ContentBlock } from "./llm.js";
+import { ApiConfig } from "./apiconfig.js";
 import { closeAll, subscribe } from "./events.js";
 import { activityFile, DATA_DIR, isValidId, listSessionIds, loadSession, readJsonSync, sessionDir, writeFileAtomic, writeJson } from "./store.js";
 import { DEPARTMENTS, ROLES } from "./roster.js";
@@ -23,8 +22,10 @@ const DEMO = process.env.GAMEFORGE_MOCK === "1" || argv.includes("--demo");
 const DEV = process.env.GAMEFORGE_DEV === "1" || argv.includes("--dev");
 const DEV_RESTART_REASON = "Dev server restart";
 
-const provider: ModelProvider = DEMO ? new DemoProvider() : new ClaudeProvider();
-const studio = new Studio(provider);
+// GameForge is a local, single-user program: no accounts, one owner.
+const LOCAL_OWNER = "local";
+const api = new ApiConfig(DEMO);
+const studio = new Studio(api);
 const recovered = studio.recoverCrashed();
 
 // Per-session secret for the game preview, so the sandboxed iframe (opaque
@@ -52,29 +53,53 @@ const wrap =
   (req: express.Request, res: express.Response) =>
     fn(req, res).catch((err: unknown) => res.status(400).json({ error: err instanceof Error ? err.message : String(err) }));
 
-// ---------------------------------------------------------------- auth
-app.post("/api/register", wrap(async (req, res) => {
-  const token = await register(String(req.body.username ?? ""), String(req.body.password ?? ""));
-  setTokenCookie(res, token);
-  res.json({ ok: true });
-}));
-app.post("/api/login", wrap(async (req, res) => {
-  const token = await login(String(req.body.username ?? ""), String(req.body.password ?? ""));
-  setTokenCookie(res, token);
-  res.json({ ok: true });
-}));
-app.post("/api/logout", wrap(async (req, res) => {
-  await logout(readToken(req));
-  clearTokenCookie(res);
-  res.json({ ok: true });
-}));
-app.get("/api/me", (req, res) => {
-  const user = userFromRequest(req);
-  res.json({ user, demo: DEMO, dev: DEV });
+// ---------------------------------------------------------------- local-only guard
+// No sign-in, so make sure only this machine's browser can drive the studio:
+// reject other Host names (DNS rebinding) and require a custom header on every
+// state-changing call (a cross-site page can't send it without a CORS preflight,
+// which this server never grants).
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", HOST.toLowerCase()]);
+app.use((req, res, next) => {
+  const host = (req.headers.host ?? "").toLowerCase().replace(/:\d+$/, "");
+  if (!LOCAL_HOSTS.has(host)) {
+    res.status(403).send("GameForge only accepts connections addressed to this computer.");
+    return;
+  }
+  if (req.path.startsWith("/api/") && req.method !== "GET" && req.headers["x-gameforge"] !== "1") {
+    res.status(403).json({ error: "Missing X-GameForge header" });
+    return;
+  }
+  next();
 });
 
+app.get("/api/me", (_req, res) => {
+  res.json({ dev: DEV, api: api.status() });
+});
+
+// ---------------------------------------------------------------- Claude API hookup
+app.get("/api/api-settings", (_req, res) => {
+  res.json(api.status());
+});
+
+app.put("/api/api-settings", wrap(async (req, res) => {
+  const b = req.body as { apiKey?: unknown; clearKey?: unknown; mode?: unknown };
+  res.json(
+    await api.update({
+      apiKey: typeof b.apiKey === "string" ? b.apiKey : undefined,
+      clearKey: b.clearKey === true,
+      mode: b.mode === "demo" || b.mode === "claude" ? b.mode : undefined,
+    }),
+  );
+}));
+
+// Tests the saved key, or a key typed into the form before saving it.
+app.post("/api/api-settings/test", wrap(async (req, res) => {
+  const model = typeof req.body.model === "string" && /^claude-[a-z0-9-]+$/.test(req.body.model) ? req.body.model : DEFAULT_MODEL;
+  res.json(await api.test(model, typeof req.body.apiKey === "string" ? req.body.apiKey : undefined));
+}));
+
 // ---------------------------------------------------------------- studio info
-app.get("/api/roster", requireAuth, (_req, res) => {
+app.get("/api/roster", (_req, res) => {
   const skills = loadSkills();
   res.json({
     departments: DEPARTMENTS,
@@ -86,16 +111,16 @@ app.get("/api/roster", requireAuth, (_req, res) => {
 function owned(req: express.Request, res: express.Response): SessionRunner | null {
   const id = String(req.params.id);
   const r = isValidId(id) ? studio.get(id) : null;
-  if (!r || r.state.owner !== res.locals.user) {
+  if (!r) {
     res.status(404).json({ error: "Session not found" });
     return null;
   }
   return r;
 }
 
-app.get("/api/sessions", requireAuth, (_req, res) => {
+app.get("/api/sessions", (_req, res) => {
   res.json(
-    studio.list(res.locals.user).map((s) => ({
+    studio.list().map((s) => ({
       id: s.id,
       title: s.title,
       phase: s.phase,
@@ -110,10 +135,11 @@ app.get("/api/sessions", requireAuth, (_req, res) => {
   );
 });
 
-app.post("/api/sessions", requireAuth, wrap(async (req, res) => {
+app.post("/api/sessions", wrap(async (req, res) => {
+  if (!api.status().ready) throw new Error("Connect your Claude API key first (⚙ Settings → Claude API), or switch to Demo mode.");
   const mode = req.body.mode === "upload" ? "upload" : "scratch";
   const autonomy: Autonomy = ["supervised", "semi", "full"].includes(req.body.autonomy) ? req.body.autonomy : "semi";
-  const runner = await studio.create(res.locals.user, String(req.body.title ?? "").slice(0, 80), autonomy);
+  const runner = await studio.create(LOCAL_OWNER, String(req.body.title ?? "").slice(0, 80), autonomy);
   const s = runner.state;
   s.gddSource = "interview";
   let content: ContentBlock[];
@@ -146,26 +172,26 @@ app.post("/api/sessions", requireAuth, wrap(async (req, res) => {
   res.json({ id: s.id });
 }));
 
-app.get("/api/sessions/:id", requireAuth, (req, res) => {
+app.get("/api/sessions/:id", (req, res) => {
   const r = owned(req, res);
   if (r) res.json({ ...r.state, busy: r.busy, playKey: playKey(r.state.id) });
 });
 
-app.delete("/api/sessions/:id", requireAuth, wrap(async (req, res) => {
+app.delete("/api/sessions/:id", wrap(async (req, res) => {
   const r = owned(req, res);
   if (!r) return;
   await studio.remove(r.state.id);
   res.json({ ok: true });
 }));
 
-app.get("/api/sessions/:id/events", requireAuth, (req, res) => {
+app.get("/api/sessions/:id/events", (req, res) => {
   const r = owned(req, res);
   if (!r) return;
-  const off = subscribe(r.state.id, res.locals.user, res);
+  const off = subscribe(r.state.id, LOCAL_OWNER, res);
   req.on("close", off);
 });
 
-app.get("/api/sessions/:id/activity", requireAuth, (req, res) => {
+app.get("/api/sessions/:id/activity", (req, res) => {
   const r = owned(req, res);
   if (!r) return;
   let lines: string[] = [];
@@ -175,7 +201,7 @@ app.get("/api/sessions/:id/activity", requireAuth, (req, res) => {
   res.json(lines.slice(-400).map((l) => JSON.parse(l)));
 });
 
-app.post("/api/sessions/:id/message", requireAuth, wrap(async (req, res) => {
+app.post("/api/sessions/:id/message", wrap(async (req, res) => {
   const r = owned(req, res);
   if (!r) return;
   const text = String(req.body.text ?? "").trim();
@@ -184,28 +210,28 @@ app.post("/api/sessions/:id/message", requireAuth, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-app.post("/api/sessions/:id/approval", requireAuth, wrap(async (req, res) => {
+app.post("/api/sessions/:id/approval", wrap(async (req, res) => {
   const r = owned(req, res);
   if (!r) return;
   await r.answerApproval(!!req.body.approve, String(req.body.feedback ?? "").slice(0, 10_000));
   res.json({ ok: true });
 }));
 
-app.post("/api/sessions/:id/pause", requireAuth, wrap(async (req, res) => {
+app.post("/api/sessions/:id/pause", wrap(async (req, res) => {
   const r = owned(req, res);
   if (!r) return;
   await r.pause();
   res.json({ ok: true });
 }));
 
-app.post("/api/sessions/:id/resume", requireAuth, wrap(async (req, res) => {
+app.post("/api/sessions/:id/resume", wrap(async (req, res) => {
   const r = owned(req, res);
   if (!r) return;
   await r.resume();
   res.json({ ok: true });
 }));
 
-app.patch("/api/sessions/:id/settings", requireAuth, wrap(async (req, res) => {
+app.patch("/api/sessions/:id/settings", wrap(async (req, res) => {
   const r = owned(req, res);
   if (!r) return;
   const st = r.state.settings;
@@ -223,32 +249,32 @@ app.patch("/api/sessions/:id/settings", requireAuth, wrap(async (req, res) => {
   res.json(st);
 }));
 
-app.get("/api/sessions/:id/files", requireAuth, wrap(async (req, res) => {
+app.get("/api/sessions/:id/files", wrap(async (req, res) => {
   const r = owned(req, res);
   if (r) res.json(await r.ws.listFiles());
 }));
 
-app.get("/api/sessions/:id/file", requireAuth, wrap(async (req, res) => {
+app.get("/api/sessions/:id/file", wrap(async (req, res) => {
   const r = owned(req, res);
   if (r) res.type("text/plain").send(await r.ws.readRaw(String(req.query.path ?? "")));
 }));
 
-app.get("/api/sessions/:id/gdd.md", requireAuth, (req, res) => {
+app.get("/api/sessions/:id/gdd.md", (req, res) => {
   const r = owned(req, res);
   if (!r) return;
   res.setHeader("Content-Disposition", `attachment; filename="GDD.md"`);
   res.type("text/markdown").send(gddToMarkdown(r.state.gdd, r.state.title));
 });
 
-app.get("/api/sessions/:id/checkpoints", requireAuth, wrap(async (req, res) => {
+app.get("/api/sessions/:id/checkpoints", wrap(async (req, res) => {
   const r = owned(req, res);
   if (r) res.json(await r.listCheckpoints());
 }));
 
 // ---------------------------------------------------------------- EMERGENCY CHECKPOINT
-app.post("/api/emergency-checkpoint", requireAuth, wrap(async (_req, res) => {
+app.post("/api/emergency-checkpoint", wrap(async (_req, res) => {
   const started = Date.now();
-  const results = await studio.checkpointAll("Emergency checkpoint requested by the Director", res.locals.user);
+  const results = await studio.checkpointAll("Emergency checkpoint requested by the Director");
   res.json({ ok: true, ms: Date.now() - started, sessions: results, safeToClose: true });
 }));
 
@@ -296,7 +322,15 @@ if (DEV) installDevReload(app, PUBLIC_DIR);
 app.use(express.static(PUBLIC_DIR));
 
 const server = app.listen(PORT, HOST, () => {
-  console.log(`GameForge running at http://${HOST}:${PORT}${DEMO ? "  [DEMO MODE: scripted agents, no API calls]" : ""}`);
+  const st = api.status();
+  console.log(`GameForge running at http://${HOST}:${PORT}`);
+  console.log(
+    st.mode === "demo"
+      ? "Mode: DEMO (scripted agents, no API calls)"
+      : st.keySource === "none"
+        ? "Mode: Claude API - no key yet. Open the app and paste your key in Settings → Claude API."
+        : `Mode: Claude API (key ${st.keyHint} from ${st.keySource === "app" ? "GameForge settings" : "ANTHROPIC_API_KEY"})`,
+  );
   if (recovered.length) console.log(`Recovered ${recovered.length} session(s) that were running when GameForge last stopped.`);
   if (DEV) {
     console.log("[dev] live reload on: edits to public/ reload the browser; edits to src/ or skills/ restart the server.");

@@ -7,38 +7,24 @@
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-<div id="demo-banner" class="demo-banner hidden">DEMO MODE · scripted agents, no API calls</div>
-
-<!-- ===================== LOGIN ===================== -->
-<section id="view-login" class="view hidden">
-  <div class="login-card">
-    <div class="brand big"><span class="logo">⚒</span> GameForge</div>
-    <p class="muted">Your AI game studio. A Chief of Staff and a full AAA-style team, building your game with you.</p>
-    <div class="tabs small">
-      <button class="tab active" data-auth="login">Log in</button>
-      <button class="tab" data-auth="register">Create account</button>
-    </div>
-    <form id="auth-form">
-      <label>Username<input name="username" autocomplete="username" required minlength="3" /></label>
-      <label>Password<input name="password" type="password" autocomplete="current-password" required minlength="8" /></label>
-      <button class="btn primary wide" type="submit" id="auth-submit">Log in</button>
-      <p id="auth-error" class="error"></p>
-    </form>
-  </div>
-</section>
 
 <!-- ===================== SESSIONS ===================== -->
 <section id="view-sessions" class="view hidden">
   <header class="topbar">
     <div class="brand"><span class="logo">⚒</span> GameForge</div>
     <div class="spacer"></div>
-    <span class="muted" id="whoami"></span>
+    <button class="mode-chip" data-open-api title="Claude API settings"></button>
     <button class="btn ghost" id="btn-global-settings" title="Settings">⚙ Settings</button>
-    <button class="btn ghost" id="btn-logout">Log out</button>
   </header>
   <main class="sessions-main">
     <h1>Your sessions</h1>
     <p class="muted">Pick up where you left off, or start a new game.</p>
+    <div id="connect-card" class="connect-card hidden">
+      <div class="connect-icon">🔌</div>
+      <div class="connect-text"><b>Connect GameForge to Claude</b><div class="muted tiny">Paste your Claude API key once. It is saved only on this computer. Or try the studio first in Demo mode, which uses scripted agents and makes no API calls.</div></div>
+      <button class="btn primary" data-open-api>Connect Claude API</button>
+      <button class="btn" id="btn-try-demo">Try Demo mode</button>
+    </div>
     <div id="session-grid" class="session-grid"></div>
   </main>
 </section>
@@ -52,6 +38,7 @@
       <div class="stepper" id="stepper"></div>
     </div>
     <div class="spacer"></div>
+    <button class="mode-chip" data-open-api title="Claude API settings"></button>
     <span class="pill" id="status-pill">idle</span>
     <div class="spend" title="Spend against budget"><div class="spend-bar"><div id="spend-fill"></div></div><span id="spend-text">$0.00</span></div>
     <button class="btn" id="btn-pause">Pause</button>

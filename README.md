@@ -16,12 +16,17 @@ npm install
 npm run demo
 ```
 
-**Real mode** uses Claude. Sign in first:
+**Real mode** uses Claude through your own API key:
 
 ```bash
-ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 npm start
 ```
+
+Open http://127.0.0.1:4173. Click **Connect Claude API** (or ⚙ Settings → Claude API), then paste a key from the [Claude Console](https://platform.claude.com/settings/keys). GameForge tests the key before saving it.
+- The key is stored only on your computer, in `data/app-settings.json`, readable only by your user account. The app never sends it back to the browser.
+- To remove the key, use **Remove saved key** in Settings.
+- If `ANTHROPIC_API_KEY` is set in the environment, GameForge uses it whenever no key has been saved in the app.
+- You can switch between **Claude** and **Demo** mode in Settings at any time, without restarting.
 
 **Develop with live reload** (always-on dev server):
 
@@ -36,13 +41,13 @@ In dev mode:
 - **Edits in `src/` or `skills/`** restart the server. Any session that was working is checkpointed first, then resumes by itself once the server is back, and the browser reloads on its own.
 - A badge in the bottom-right corner shows the live-reload status.
 
-Then open http://127.0.0.1:4173 and create an account. Accounts are local to your machine.
+GameForge is a local, single-user program: there is no sign-in. It only answers requests addressed to this computer.
 
 Defaults: every agent runs on `claude-opus-5-6`. The CoS uses effort `high` and specialists use `medium`. Each session has a **$25 budget cap**. You can change all of this per session in ⚙ Settings. Note that Claude Opus 5.6 needs your organization to have 30-day data retention. Under zero data retention, pick another model in Settings.
 
 ## The flow
 
-1. **Log on.** Username and password, checked against scrypt hashes in `data/users.json`.
+1. **Open GameForge.** There is no sign-in. On first run, connect your Claude API key or pick Demo mode.
 2. **Pick a session** or start a new one. Every session resumes exactly where it stopped.
 3. **GDD.** Either **upload** your own GDD (markdown, text or PDF), which the CoS maps into the studio's 14 GDD sections before asking about the gaps, or **build one from scratch** in a guided interview, section by section, with smart defaults. You sign off at the **GDD gate**.
 4. **Production.** The CoS writes a milestone and task plan (you approve it at the **plan gate**). It then delegates tasks to specialists, running independent tasks **in parallel**, and reads every report. It also files follow-up tasks, runs a QA pass and asks you to sign off each **milestone**. You can watch progress on the Production board, the Team view and the live Activity feed. You can play the build in the **▶ Play** tab at any time. Runtime errors from the game show up there with a "Send to Chief of Staff" button.
@@ -83,6 +88,10 @@ The default target is a **browser game**: HTML5 Canvas and vanilla ES modules, w
   
   The conversation on disk is therefore always valid to resume.
 - **Approval gates** hold the CoS's tool result until you answer. That state is persisted too, so a pending approval survives restarts.
+- **Local only, no sign-in.**
+  - The server listens on `127.0.0.1` and refuses requests addressed to any other host name, which blocks DNS-rebinding attacks.
+  - Every request that changes something must carry an `X-GameForge` header. A web page on another site can't add that header, so it can't drive your studio.
+- **Clear API errors.** A rejected key, a model your key can't use, or a rate limit stops the studio with a plain message saying what to fix. Unfinished tasks go back in the queue, and you press Resume once it's sorted.
 - **Untrusted paths.** Every file path a model supplies is confined to the session's workspace, symlinks included.
 - **Sandboxed preview.** The game preview runs in a sandboxed iframe with no access to the GameForge API. It is served behind a per-session secret URL.
 
@@ -93,6 +102,7 @@ src/server.ts     HTTP API, SSE, auth, game preview, signal handlers
 src/cos.ts        Chief of Staff loop, gates, delegation, checkpoints, session registry
 src/agents.ts     specialist sub-agent loop + workspace tools
 src/roster.ts     departments, roles, role system prompts
+src/apiconfig.ts  Claude API key storage, Claude/Demo mode switch, connection test
 src/llm.ts        Claude API calls (streaming, adaptive thinking, refusal fallbacks, compaction, caching), tool validation, cost tracking
 src/workspace.ts  confined file ops + check_project
 src/mock.ts       demo-mode scripted provider
@@ -114,7 +124,8 @@ Each session's folder `data/sessions/<id>/` holds:
 
 | Env var | Default | |
 |---|---|---|
-| `PORT` / `HOST` | `4173` / `127.0.0.1` | Bind address. Keep it on localhost: the auth is meant for a single machine. |
+| `PORT` / `HOST` | `4173` / `127.0.0.1` | Bind address. Keep it on localhost: GameForge has no sign-in. |
+| `ANTHROPIC_API_KEY` | unset | Used when no key has been saved in Settings |
 | `GAMEFORGE_DATA` | `./data` | Where everything is stored |
 | `GAMEFORGE_MOCK` | unset | `1` = demo mode (same as the `--demo` flag) |
 | `GAMEFORGE_DEV` | unset | `1` = dev mode with live reload (same as the `--dev` flag) |

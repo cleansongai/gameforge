@@ -93,7 +93,12 @@ export interface ModelProvider {
 }
 
 export class ClaudeProvider implements ModelProvider {
-  private client = new Anthropic({ maxRetries: 4 });
+  readonly client: Anthropic;
+
+  /** With no key, the SDK falls back to ANTHROPIC_API_KEY from the environment. */
+  constructor(apiKey?: string) {
+    this.client = apiKey ? new Anthropic({ apiKey, maxRetries: 4 }) : new Anthropic({ maxRetries: 4 });
+  }
 
   async call(o: CallOptions): Promise<ModelMessage> {
     const betas: Anthropic.Beta.AnthropicBeta[] = ["server-side-fallback-2026-07-01"];
@@ -186,4 +191,33 @@ export function textOf(msg: ModelMessage): string {
 
 export function toolUses(msg: ModelMessage): ToolUseBlock[] {
   return msg.content.filter((b): b is ToolUseBlock => b.type === "tool_use");
+}
+
+// ---------- errors ----------
+/** Errors no retry can fix: the studio should stop and tell the Director. */
+export function isFatalApiError(err: unknown): boolean {
+  return (
+    err instanceof Anthropic.AuthenticationError ||
+    err instanceof Anthropic.PermissionDeniedError ||
+    err instanceof Anthropic.NotFoundError ||
+    (err instanceof Error && /api key|apiKey|authentication/i.test(err.message) && !(err instanceof Anthropic.APIError))
+  );
+}
+
+/** Turn an SDK error into one plain sentence that says what to do. */
+export function describeApiError(err: unknown, model?: string): string {
+  const detail = err instanceof Error ? err.message : String(err);
+  if (err instanceof Anthropic.AuthenticationError)
+    return "Claude rejected the API key. Open Settings → Claude API and paste a valid key.";
+  if (err instanceof Anthropic.PermissionDeniedError)
+    return `This API key isn't allowed to use ${model ?? "that model"}. Pick another model in the session's settings, or check the key's workspace in the Claude Console. (${detail})`;
+  if (err instanceof Anthropic.NotFoundError) return `Model ${model ?? ""} wasn't found for this key. Pick another model in the session's settings.`;
+  if (err instanceof Anthropic.RateLimitError) return "Claude is rate-limiting this key right now. Wait a minute, then press Resume.";
+  if (err instanceof Anthropic.BadRequestError)
+    return `Claude refused the request: ${detail}${/retention/i.test(detail) ? " (this model needs 30-day data retention on your organization; pick another model in the session's settings)" : ""}`;
+  if (err instanceof Anthropic.InternalServerError) return "Claude's API had a server error. Press Resume to try again.";
+  if (err instanceof Anthropic.APIConnectionError) return "Couldn't reach the Claude API. Check your internet connection, then press Resume.";
+  if (err instanceof Anthropic.APIError) return `Claude API error ${err.status ?? ""}: ${detail}`;
+  if (/api key|apiKey|authentication/i.test(detail)) return "No Claude API key is set up. Open Settings → Claude API and paste your key, or switch to Demo mode.";
+  return detail;
 }

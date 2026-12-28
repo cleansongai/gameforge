@@ -30,7 +30,8 @@ function md(src) {
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     method: opts.method ?? (opts.body ? "POST" : "GET"),
-    headers: opts.body ? { "Content-Type": "application/json" } : {},
+    // Every call carries X-GameForge: the local server refuses state changes without it.
+    headers: { "X-GameForge": "1", ...(opts.body ? { "Content-Type": "application/json" } : {}) },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   const data = res.headers.get("content-type")?.includes("json") ? await res.json() : await res.text();
@@ -48,38 +49,12 @@ function toast(msg) {
   setTimeout(() => el.remove(), 4000);
 }
 
-const app = { user: null, demo: false, roster: null, session: null, es: null, streamingEl: null, activeTab: "gdd", fileOpen: null };
+const app = { apiStatus: null, roster: null, session: null, es: null, streamingEl: null, activeTab: "gdd", fileOpen: null };
 
 function show(view) {
   for (const v of $$(".view")) v.classList.add("hidden");
   $(`#view-${view}`).classList.remove("hidden");
 }
-
-// ===================================================================== auth
-let authMode = "login";
-$$("[data-auth]").forEach((b) =>
-  b.addEventListener("click", () => {
-    authMode = b.dataset.auth;
-    $$("[data-auth]").forEach((x) => x.classList.toggle("active", x === b));
-    $("#auth-submit").textContent = authMode === "login" ? "Log in" : "Create account";
-    $("#auth-error").textContent = "";
-  }),
-);
-$("#auth-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const f = new FormData(e.target);
-  try {
-    await api(`/api/${authMode}`, { body: { username: f.get("username"), password: f.get("password") } });
-    await boot();
-  } catch (err) {
-    $("#auth-error").textContent = err.message;
-  }
-});
-$("#btn-logout").addEventListener("click", async () => {
-  await api("/api/logout", { body: {} });
-  location.hash = "";
-  boot();
-});
 
 // ===================================================================== sessions list
 const PHASES = [["gdd", "GDD"], ["planning", "Plan"], ["production", "Production"], ["complete", "Complete"]];
@@ -89,7 +64,6 @@ async function showSessions() {
   closeStream();
   app.session = null;
   show("sessions");
-  $("#whoami").textContent = app.user;
   const list = await api("/api/sessions");
   const grid = $("#session-grid");
   grid.innerHTML = `<div class="session-card new" id="new-session">＋ New game</div>`;
@@ -496,8 +470,105 @@ function emergencyBlock() {
 }
 
 $("#btn-global-settings").addEventListener("click", () => {
-  openModal(`<h2>Settings</h2><p class="muted">Per-session settings (autonomy, budget, models) live in each session's ⚙ menu.</p>${emergencyBlock()}<div class="modal-actions"><button class="btn" data-close>Close</button></div>`);
+  openModal(`<h2>Settings</h2>${apiBlock()}<p class="muted tiny" style="margin-top:18px">Per-session settings (autonomy, budget, models) live in each session's ⚙ menu.</p>${emergencyBlock()}<div class="modal-actions"><button class="btn" data-close>Close</button></div>`);
+  wireApiBlock();
   $("#btn-emergency").addEventListener("click", emergencyCheckpoint);
+});
+
+// ===================================================================== Claude API hookup
+function renderApiStatus() {
+  const st = app.apiStatus;
+  if (!st) return;
+  for (const chip of $$(".mode-chip")) {
+    chip.className = `mode-chip ${st.mode === "demo" ? "demo" : st.ready ? "ok" : "off"}`;
+    chip.textContent = st.mode === "demo" ? "Demo mode" : st.ready ? "● Claude API" : "○ Claude not connected";
+  }
+  $("#connect-card")?.classList.toggle("hidden", st.ready);
+}
+
+function apiBlock() {
+  const st = app.apiStatus;
+  return apiBlockHtml(st, keySourceText(st));
+}
+
+function keySourceText(st) {
+  return st.keySource === "app" ? `Saved in GameForge (${esc(st.keyHint)})` : st.keySource === "env" ? `From the ANTHROPIC_API_KEY environment variable (${esc(st.keyHint)})` : "No key yet";
+}
+
+function apiBlockHtml(st, source) {
+  return `<div class="api-block">
+    <h3>Claude API</h3>
+    <div class="mode-switch">
+      <label class="choice"><input type="radio" name="api-mode" value="claude" ${st.mode === "claude" ? "checked" : ""} ${st.demoForced ? "disabled" : ""} /><span><b>Claude</b><small>Real agents on your API key. Uses tokens; each session has a budget cap.</small></span></label>
+      <label class="choice"><input type="radio" name="api-mode" value="demo" ${st.mode === "demo" ? "checked" : ""} /><span><b>Demo</b><small>Scripted agents, no API calls, no cost. Good for a tour.</small></span></label>
+    </div>
+    ${st.demoForced ? `<p class="tiny warn-text">GameForge was started with --demo. Restart it without --demo to use Claude.</p>` : ""}
+    <div id="api-key-area" class="${st.mode === "demo" ? "hidden" : ""}">
+      <label>API key <span class="tiny muted" id="api-source">· ${source}</span>
+        <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="${st.keyHint ? "Paste a new key to replace the current one" : "sk-ant-api03-…"}" /></label>
+      <div class="row-btns">
+        <button class="btn primary" id="btn-key-save">Save key</button>
+        <button class="btn" id="btn-key-test">Test connection</button>
+        ${st.keySource === "app" ? `<button class="btn ghost" id="btn-key-clear">Remove saved key</button>` : ""}
+      </div>
+      <p id="api-msg" class="tiny"></p>
+      <p class="tiny muted">Get a key in the Claude Console: <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com → API keys</a>. The key is stored only in <code>data/app-settings.json</code> on this computer and is never shown again in the app.</p>
+    </div>
+  </div>`;
+}
+
+function wireApiBlock(onChange) {
+  const msg = (text, ok) => { const el = $("#api-msg"); el.textContent = text; el.className = `tiny ${ok ? "ok-text" : "warn-text"}`; };
+  const refresh = async (st) => {
+    app.apiStatus = st;
+    renderApiStatus();
+    const src = $("#api-source");
+    if (src) src.textContent = `· ${keySourceText(st)}`;
+    onChange?.();
+  };
+  for (const r of $$('input[name="api-mode"]')) r.addEventListener("change", async () => {
+    try {
+      await refresh(await api("/api/api-settings", { method: "PUT", body: { mode: r.value } }));
+      $("#api-key-area").classList.toggle("hidden", r.value === "demo");
+    } catch (err) { toast(err.message); }
+  });
+  $("#btn-key-save")?.addEventListener("click", async () => {
+    const key = $("#api-key").value.trim();
+    if (!key) return msg("Paste your API key first.", false);
+    msg("Checking the key…", true);
+    const t = await api("/api/api-settings/test", { body: { apiKey: key } }).catch((e) => ({ ok: false, message: e.message }));
+    if (!t.ok) return msg(t.message, false);
+    try {
+      await refresh(await api("/api/api-settings", { method: "PUT", body: { apiKey: key, mode: "claude" } }));
+      $("#api-key").value = "";
+      msg(`Saved. ${t.message}`, true);
+    } catch (err) { msg(err.message, false); }
+  });
+  $("#btn-key-test")?.addEventListener("click", async () => {
+    const key = $("#api-key").value.trim();
+    msg("Testing…", true);
+    const t = await api("/api/api-settings/test", { body: key ? { apiKey: key } : {} }).catch((e) => ({ ok: false, message: e.message }));
+    msg(t.message, t.ok);
+  });
+  $("#btn-key-clear")?.addEventListener("click", async () => {
+    if (!confirm("Remove the saved API key from this computer?")) return;
+    await refresh(await api("/api/api-settings", { method: "PUT", body: { clearKey: true } }));
+    openApiSettings();
+  });
+}
+
+function openApiSettings() {
+  openModal(`<h2>Settings</h2>${apiBlock()}<div class="modal-actions"><button class="btn" data-close>Done</button></div>`);
+  wireApiBlock();
+}
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-open-api]")) openApiSettings();
+});
+$("#btn-try-demo").addEventListener("click", async () => {
+  try {
+    app.apiStatus = await api("/api/api-settings", { method: "PUT", body: { mode: "demo" } });
+    renderApiStatus();
+  } catch (err) { toast(err.message); }
 });
 
 $("#btn-settings").addEventListener("click", async () => {
@@ -521,6 +592,7 @@ $("#btn-settings").addEventListener("click", async () => {
         <label>Specialist model<select name="agentModel">${opt(MODELS, st.agentModel)}</select></label>
         <label>Specialist effort<select name="agentEffort">${opt(EFFORTS, st.agentEffort)}</select></label>
       </div>
+      <p class="tiny muted">Models run on your Claude API key (<a href="#" data-open-api>${app.apiStatus.mode === "demo" ? "currently Demo mode" : "change"}</a>). Claude Opus 5.6 needs your organization to have 30-day data retention; if a request is refused for that, pick another model.</p>
       <p class="tiny muted">Spent so far: $${s.usage.costUsd.toFixed(2)} over ${s.usage.calls} model calls (${(s.usage.inputTokens / 1000).toFixed(0)}k in / ${(s.usage.outputTokens / 1000).toFixed(0)}k out, ${(s.usage.cacheReadTokens / 1000).toFixed(0)}k cached).</p>
       <div class="modal-actions"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div>
     </form>
@@ -608,11 +680,9 @@ function startDevReload() {
 // ===================================================================== boot
 async function boot() {
   const me = await api("/api/me");
-  app.user = me.user;
-  app.demo = me.demo;
-  $("#demo-banner").classList.toggle("hidden", !me.demo);
+  app.apiStatus = me.api;
+  renderApiStatus();
   if (me.dev) startDevReload();
-  if (!app.user) return show("login");
   const m = location.hash.match(/^#\/s\/([a-z0-9-]+)/);
   if (m) {
     try { return await openSession(m[1]); } catch { location.hash = ""; }
