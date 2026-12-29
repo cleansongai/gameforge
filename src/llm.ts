@@ -14,6 +14,8 @@ export type ContentBlock = Anthropic.Beta.Messages.BetaContentBlockParam;
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export const DEFAULT_MODEL = "claude-opus-5-6";
+/** Specialists get a clear brief, their skills and a reviewer, so a cheaper model is enough (see README, "Models and cost"). */
+export const DEFAULT_AGENT_MODEL = "claude-sonnet-5-6";
 
 // ---------- tools ----------
 export interface ToolDef<S extends z.ZodType = z.ZodType> {
@@ -161,6 +163,9 @@ const PRICES: Record<string, [number, number, number, number]> = {
   "claude-fable-5-2": [8, 40, 0.2, 10],
 };
 
+/** Haiku charges five times as much for a request whose whole prompt, cached parts included, is over 100K tokens. */
+const HAIKU_LONG_PROMPT: [number, number, number, number] = [0.5, 2.5, 0.05, 0.625];
+
 /** Prices for non-Claude models, set from Settings ($ per million input/output tokens). */
 const EXTRA_PRICES = new Map<string, [number, number, number, number]>();
 export function setExtraPrice(model: string, input: number, output: number): void {
@@ -170,11 +175,12 @@ export function setExtraPrice(model: string, input: number, output: number): voi
 export function addUsage(total: Usage, model: string, msg: ModelMessage): number {
   const u = msg.usage;
   // Cost follows the model that actually answered (it differs from the session's Claude model on other providers).
-  const p = PRICES[msg.model] ?? EXTRA_PRICES.get(msg.model) ?? PRICES[model] ?? PRICES[DEFAULT_MODEL];
+  let p = PRICES[msg.model] ?? EXTRA_PRICES.get(msg.model) ?? PRICES[model] ?? PRICES[DEFAULT_MODEL];
   const input = u.input_tokens ?? 0;
   const output = u.output_tokens ?? 0;
   const cr = u.cache_read_input_tokens ?? 0;
   const cw = u.cache_creation_input_tokens ?? 0;
+  if (p === PRICES["claude-haiku-5-5"] && input + cr + cw > 100_000) p = HAIKU_LONG_PROMPT;
   const cost = (input * p[0] + output * p[1] + cr * p[2] + cw * p[3]) / 1e6;
   total.inputTokens += input;
   total.outputTokens += output;

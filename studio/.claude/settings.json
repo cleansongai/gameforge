@@ -1,4 +1,5 @@
 {
+  "model": "opus",
   "permissions": {
     "allow": ["mcp__gameforge"],
     "ask": ["mcp__gameforge__answer_approval"]

@@ -19,6 +19,7 @@ import {
   textOf,
   toApiTool,
   toolUses,
+  DEFAULT_AGENT_MODEL,
   DEFAULT_MODEL,
   describeApiError,
   type ApiTool,
@@ -68,8 +69,8 @@ export function defaultSettings(autonomy: Autonomy = "semi"): SessionSettings {
     autonomy,
     budgetUsd: 25,
     cosModel: DEFAULT_MODEL,
-    agentModel: DEFAULT_MODEL,
-    cosEffort: "high",
+    agentModel: DEFAULT_AGENT_MODEL,
+    cosEffort: "medium",
     agentEffort: "medium",
     maxParallelAgents: 3,
   };
@@ -81,7 +82,7 @@ export function defaultSettings(autonomy: Autonomy = "semi"): SessionSettings {
 const IN_APP_PRODUCTION = `3. Production phase. Delegate tasks with delegate_task. Several delegate_task calls in one turn run in parallel - do this for independent tasks that touch different files. Read every report: if issues are reported, add follow-up tasks (add_tasks) for the owning role, or re-delegate with sharper instructions. Use check_project and read files yourself to verify claims. Run a qa_lead pass before you finish a milestone, then call request_approval with gate "milestone" and the milestone_id, summarising what is now playable.
 `;
 
-const EXTERNAL_PRODUCTION = `3. Production phase. delegate_task assigns a task and returns a short prompt. Start a sub-agent with exactly that prompt, using your Agent tool with subagent_type "gameforge-specialist" (or "general-purpose" if that type is not available). For independent tasks that touch different files, call delegate_task for each, then start those sub-agents together in one message. The specialist fetches its own role, skills and brief, so do not repeat them. When a sub-agent ends, call read_report for its task: if issues are reported, add follow-up tasks (add_tasks) for the owning role, or re-delegate with sharper instructions. If a sub-agent ended without submitting a report, set its task back to pending with update_task and delegate it again. Use check_project and read_file yourself to verify claims. Run a qa_lead pass before you finish a milestone, then call request_approval with gate "milestone" and the milestone_id, summarising what is now playable.
+const EXTERNAL_PRODUCTION = `3. Production phase. delegate_task assigns a task and returns a short prompt. Start a sub-agent with exactly that prompt, using your Agent tool with subagent_type "gameforge-specialist" and no model setting (if that type is not available, use "general-purpose" with model "sonnet"). For independent tasks that touch different files, call delegate_task for each, then start those sub-agents together in one message. The specialist fetches its own role, skills and brief, so do not repeat them. When a sub-agent ends, call read_report for its task: if issues are reported, add follow-up tasks (add_tasks) for the owning role, or re-delegate with sharper instructions. If a sub-agent ended without submitting a report, set its task back to pending with update_task and delegate it again. Use check_project and read_file yourself to verify claims. Run a qa_lead pass before you finish a milestone, then call request_approval with gate "milestone" and the milestone_id, summarising what is now playable.
 `;
 
 const EXTERNAL_RULES = `

@@ -73,7 +73,32 @@ In dev mode:
 
 GameForge is a local, single-user program: there is no sign-in. It only answers requests addressed to this computer.
 
-Defaults: every agent runs on `claude-opus-5-6`. The CoS uses effort `high` and specialists use `medium`. Each session has a **$25 budget cap**. You can change all of this per session in ⚙ Settings. Note that Claude Opus 5.6 needs your organization to have 30-day data retention. Under zero data retention, pick another model in Settings.
+## Models and cost
+
+The Chief of Staff makes the decisions, so it gets the strongest model. Specialists get a clear brief, their skills and a review, so they run on a model that costs about half as much per task.
+
+| Role | Default | Why |
+| --- | --- | --- |
+| Chief of Staff | Opus 5.6, `medium` effort | Within 2 points of `high`, for about a quarter less |
+| Specialists | Sonnet 5.6, `medium` effort | About half the cost per task of Opus 5.6 |
+
+Independent results from [Artificial Analysis](https://artificialanalysis.ai/models/comparisons/claude-opus-5-6-vs-claude-sonnet-5-6), read in December 2026:
+
+| Model, effort | Intelligence Index | Cost per benchmark task | Terminal-Bench 4.1 | FrontierCode-AA 2.0 |
+| --- | --- | --- | --- | --- |
+| Opus 5.6, low | 59 | $1.44 | 64.6% | 54.3% |
+| Opus 5.6, medium | 59 | $1.62 | 66.2% | 52.9% |
+| Opus 5.6, high | 61 | $2.20 | 67.7% | 53.2% |
+| Sonnet 5.6, low | 46 | $0.56 | 46.0% | 44.6% |
+| **Sonnet 5.6, medium** | 49 | $0.74 | 52.0% | 48.2% |
+| Sonnet 5.6, high | 54 | $1.42 | 57.1% | 52.4% |
+| [Haiku 5.5](https://artificialanalysis.ai/models/claude-haiku-5-5), max | 34 | $2.28 | 34.3% | 34.9% |
+
+- **Want better specialists?** Choose Opus 5.6 at `low`, not Sonnet 5.6 at `high`: it costs the same and scores higher.
+- **Haiku 5.5** is far cheaper per token, but scores much lower on long coding tasks. It also charges five times as much once a request passes 100K tokens.
+- These are general benchmarks, not game-building tests. Your own costs depend on the game.
+
+Each session has a **$25 budget cap**. You can change models, effort and the cap per session in ⚙ Settings. Claude Opus 5.6 needs your organization to have 30-day data retention; without it, pick Sonnet 5.6 for the Chief of Staff too. In Claude Code mode the same models are set in `studio/.claude/settings.json` and `studio/.claude/agents/gameforge-specialist.md`; type `/model` to change the Chief of Staff's for one session.
 
 ## The flow
 
