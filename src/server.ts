@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import { installDevReload } from "./dev.js";
 import { Studio, type SessionRunner } from "./cos.js";
 import { DEFAULT_MODEL, type ContentBlock } from "./llm.js";
-import { ApiConfig, type OpenAIChange } from "./apiconfig.js";
+import { ApiConfig, type ApiMode, type OpenAIChange } from "./apiconfig.js";
+import { mcpHandler } from "./mcp.js";
 import { closeAll, subscribe } from "./events.js";
 import { activityFile, DATA_DIR, isValidId, listSessionIds, loadSession, readJsonSync, sessionDir, writeFileAtomic, writeJson } from "./store.js";
 import { DEPARTMENTS, ROLES } from "./roster.js";
@@ -25,7 +26,7 @@ const DEV_RESTART_REASON = "Dev server restart";
 // GameForge is a local, single-user program: no accounts, one owner.
 const LOCAL_OWNER = "local";
 const api = new ApiConfig(DEMO);
-const studio = new Studio(api);
+const studio = new Studio(api, () => api.mode === "mcp");
 const recovered = studio.recoverCrashed();
 
 // Per-session secret for the game preview, so the sandboxed iframe (opaque
@@ -76,6 +77,36 @@ app.get("/api/me", (_req, res) => {
   res.json({ dev: DEV, api: api.status() });
 });
 
+// ---------------------------------------------------------------- Claude Code connection (MCP)
+// Web pages always send an Origin on cross-site POSTs; Claude Code sends none.
+const mcp = mcpHandler({
+  studio,
+  enabled: () => api.mode === "mcp",
+  dashboardUrl: `http://${HOST}:${PORT}`,
+  createSession: async (title, autonomy) => {
+    const r = await studio.create(LOCAL_OWNER, title, autonomy);
+    r.state.gddSource = "interview";
+    await r.save();
+    return r;
+  },
+});
+app.post("/mcp", (req, res) => {
+  if (req.headers.origin) {
+    res.status(403).json({ error: "Web pages can't use the GameForge MCP server." });
+    return;
+  }
+  mcp.handle(req, res).catch((err) => {
+    console.error("MCP request failed:", err);
+    if (!res.headersSent) res.status(500).end();
+  });
+});
+app.all("/mcp", (_req, res) => {
+  res.status(405).set("Allow", "POST").end();
+});
+app.get("/api/mcp-status", (_req, res) => {
+  res.json({ lastSeen: mcp.lastSeen() });
+});
+
 // ---------------------------------------------------------------- Claude API hookup
 app.get("/api/api-settings", (_req, res) => {
   res.json(api.status());
@@ -83,11 +114,14 @@ app.get("/api/api-settings", (_req, res) => {
 
 app.put("/api/api-settings", wrap(async (req, res) => {
   const b = req.body as { apiKey?: unknown; clearKey?: unknown; mode?: unknown; openai?: unknown };
+  const mode = (["claude", "openai", "mcp", "demo"] as const).find((m): m is ApiMode => m === b.mode);
+  // Moving between the in-app CoS and Claude Code: stop the current one first.
+  if (mode && !DEMO && (mode === "mcp") !== (api.mode === "mcp")) await studio.handover();
   res.json(
     await api.update({
       apiKey: typeof b.apiKey === "string" ? b.apiKey : undefined,
       clearKey: b.clearKey === true,
-      mode: b.mode === "demo" || b.mode === "claude" || b.mode === "openai" ? b.mode : undefined,
+      mode,
       openai: openaiChange(b.openai),
     }),
   );
@@ -175,6 +209,7 @@ app.post("/api/sessions", wrap(async (req, res) => {
     if (buf.length > 20 * 1024 * 1024) throw new Error("File too large (20 MB max)");
     await writeFileAtomic(path.join(sessionDir(s.id), "uploads", name), buf);
     s.gddSource = "upload";
+    s.uploadedGdd = name;
     const intro = `[Studio system] New session "${s.title}". The Director uploaded their own GDD ("${name}"). Reformat it into the studio's GDD sections with update_gdd_section, keeping their intent and wording. Then greet them, summarise what you captured, and ask about the gaps. If the document clearly names the game, set the title.`;
     if (/\.pdf$/i.test(name)) {
       content = [{ type: "document", source: { type: "base64", media_type: "application/pdf", data: b64 }, title: name }, { type: "text", text: intro }];
@@ -192,7 +227,12 @@ app.post("/api/sessions", wrap(async (req, res) => {
     }];
   }
   await runner.save();
-  await runner.kickoff(content);
+  if (api.mode === "mcp") {
+    // Claude Code reads the upload through read_uploaded_gdd; everything else is waiting in its inbox.
+    const last = content[content.length - 1];
+    if (last.type === "text") s.queuedUserMessages.push(last.text.split("\n\n<uploaded_gdd")[0]);
+    await runner.save();
+  } else await runner.kickoff(content);
   res.json({ id: s.id });
 }));
 
@@ -351,7 +391,9 @@ const server = app.listen(PORT, HOST, () => {
   console.log(
     st.mode === "demo"
       ? "Mode: DEMO (scripted agents, no API calls)"
-      : st.mode === "openai"
+      : st.mode === "mcp"
+        ? "Mode: Claude Code - run `npm run claude` in another terminal to start your Chief of Staff"
+        : st.mode === "openai"
         ? `Mode: ${st.label} at ${st.openai.baseUrl}${st.ready ? "" : " - not set up yet; finish it in Settings → AI provider"}`
         : st.keySource === "none"
         ? "Mode: Claude API - no key yet. Open the app and paste your key in Settings → Claude API."

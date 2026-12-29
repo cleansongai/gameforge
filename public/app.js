@@ -222,6 +222,7 @@ function renderAll() {
   renderGdd();
   renderBoard();
   renderTeam();
+  renderClaudeCodeBanner();
 }
 
 function renderTopbar() {
@@ -237,7 +238,8 @@ function renderTopbar() {
   const pct = Math.min(100, (100 * s.usage.costUsd) / Math.max(0.01, s.settings.budgetUsd));
   $("#spend-fill").style.width = pct + "%";
   $("#spend-fill").style.background = pct > 90 ? "var(--bad)" : pct > 70 ? "var(--warn)" : "var(--ok)";
-  $("#spend-text").textContent = `$${s.usage.costUsd.toFixed(2)} / $${s.settings.budgetUsd}`;
+  $(".spend").title = inClaudeCode() ? "Claude Code uses your own Claude plan or key; GameForge can't see the cost" : "Spend against budget";
+  $("#spend-text").textContent = inClaudeCode() ? "Your Claude plan" : `$${s.usage.costUsd.toFixed(2)} / $${s.settings.budgetUsd}`;
   const btn = $("#btn-pause");
   const stopped = ["paused", "checkpointed", "error"].includes(s.status);
   btn.textContent = s.status === "running" ? "Pause" : stopped ? "Resume" : "Pause";
@@ -330,7 +332,7 @@ function renderTeam() {
   for (const t of app.session.tasks) counts[t.role] = (counts[t.role] ?? 0) + (t.status === "done" ? 1 : 0);
   const deptColor = (d) => `var(--${d.toLowerCase()})`;
   $("#tab-team").innerHTML = `
-    <div class="org-cos"><b>Chief of Staff</b> <span class="muted tiny">· ${esc(app.session.settings.cosModel)} · effort ${esc(app.session.settings.cosEffort)}</span>
+    <div class="org-cos"><b>Chief of Staff</b> <span class="muted tiny">· ${inClaudeCode() ? "Claude Code" : `${esc(app.session.settings.cosModel)} · effort ${esc(app.session.settings.cosEffort)}`}</span>
       <div class="tiny">Owns the GDD with you, plans production, delegates, reviews every report and runs QA before each milestone gate.</div></div>
     <div class="org">${app.roster.departments
       .map((d) => `<div class="dept" style="border-top-color:${deptColor(d)}"><h3>${esc(d)}</h3>${app.roster.roles
@@ -423,10 +425,10 @@ $("#chat-form").addEventListener("submit", async (e) => {
   input.value = "";
   try {
     await api(`/api/sessions/${app.session.id}/message`, { body: { text } });
-    if (app.session.status === "running") {
+    if (app.session.status === "running" || inClaudeCode()) {
       const q = document.createElement("div");
       q.className = "queued";
-      q.textContent = "Queued: the CoS will read this at the next safe point";
+      q.textContent = inClaudeCode() ? "Noted: Claude Code reads this at its next GameForge step" : "Queued: the CoS will read this at the next safe point";
       $("#chat-log").appendChild(q);
       scrollChat();
     }
@@ -484,6 +486,21 @@ function renderApiStatus() {
     chip.textContent = st.mode === "demo" ? "Demo mode" : st.ready ? `● ${st.label}` : st.mode === "claude" ? "○ Claude not connected" : "○ AI provider not set up";
   }
   $("#connect-card")?.classList.toggle("hidden", st.ready);
+  document.body.classList.toggle("mode-mcp", st.mode === "mcp");
+  renderClaudeCodeBanner();
+}
+
+const inClaudeCode = () => app.apiStatus?.mode === "mcp";
+
+// In Claude Code mode the conversation happens there; this window is the dashboard.
+function renderClaudeCodeBanner() {
+  const box = $("#cc-banner");
+  box.classList.toggle("hidden", !inClaudeCode());
+  $("#chat-input").placeholder = inClaudeCode()
+    ? "Leave a note for your Chief of Staff… (read at its next step)"
+    : "Talk to your Chief of Staff…  (Enter to send, Shift+Enter for a new line)";
+  if (inClaudeCode() && app.session)
+    box.innerHTML = `<b>Your Chief of Staff is in Claude Code.</b> Run <code>npm run claude</code> in the GameForge folder and say: <code>Open "${esc(app.session.title)}"</code>. You can approve gates here or there.`;
 }
 
 function apiBlock() {
@@ -531,12 +548,22 @@ function apiBlockHtml(st) {
     `<label class="choice"><input type="radio" name="api-mode" value="${value}" ${st.mode === value ? "checked" : ""} ${st.demoForced && value !== "demo" ? "disabled" : ""} /><span><b>${title}</b><small>${text}</small></span></label>`;
   return `<div class="api-block">
     <h3>AI provider</h3>
-    <div class="mode-switch three">
-      ${choice("claude", "Claude", "Best results. Real agents on your Claude API key.")}
+    <div class="mode-switch">
+      ${choice("mcp", "Claude Code (Pro/Max)", "Uses your Claude plan's limits. No API key. You chat in Claude Code.")}
+      ${choice("claude", "Claude API", "Real agents on your Claude API key, all in this window.")}
       ${choice("openai", "OpenAI-compatible", "OpenCode, OpenRouter, OpenAI, Ollama, LM Studio…")}
       ${choice("demo", "Demo", "Scripted agents, no API calls, no cost.")}
     </div>
     ${st.demoForced ? `<p class="tiny warn-text">GameForge was started with --demo. Restart it without --demo to use a real AI provider.</p>` : ""}
+    <div id="api-mcp-area" class="${st.mode === "mcp" ? "" : "hidden"}">
+      <ol class="steps">
+        <li>Install <a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noopener">Claude Code</a> and sign in with your Claude account (one time).</li>
+        <li>In a second terminal, in the GameForge folder, run <code>npm run claude</code>.</li>
+        <li>The first time, trust the folder and approve the <b>gameforge</b> server when asked. Then say what you want to make.</li>
+      </ol>
+      <p class="tiny" id="mcp-seen"></p>
+      <p class="tiny muted">Agents share your plan's normal usage limits, and a team uses them quickly. If you hit a limit, progress is saved; open the session again later. GameForge never sees your Claude sign-in.</p>
+    </div>
     <div id="api-claude-area" class="${st.mode === "claude" ? "" : "hidden"}">
       <label>Claude API key <span class="tiny muted" id="api-source">· ${keySourceText(st)}</span>
         <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="${st.keyHint ? "Paste a new key to replace the current one" : "sk-ant-api03-…"}" /></label>
@@ -562,6 +589,7 @@ function wireApiBlock() {
     if (src) src.textContent = `· ${keySourceText(st)}`;
   };
   for (const r of $$('input[name="api-mode"]')) r.addEventListener("change", async () => {
+    $("#api-mcp-area").classList.toggle("hidden", r.value !== "mcp");
     $("#api-claude-area").classList.toggle("hidden", r.value !== "claude");
     $("#api-openai-area").classList.toggle("hidden", r.value !== "openai");
     msg("", true);
@@ -571,7 +599,18 @@ function wireApiBlock() {
     } catch (err) { toast(err.message); }
   });
 
-  // ----- Claude
+  // ----- Claude Code
+  const showSeen = async () => {
+    const el = $("#mcp-seen");
+    if (!el) return clearInterval(timer);
+    const { lastSeen } = await api("/api/mcp-status").catch(() => ({}));
+    el.textContent = lastSeen ? `● Claude Code last connected at ${new Date(lastSeen).toLocaleTimeString()}` : "○ Waiting for Claude Code to connect…";
+    el.className = `tiny ${lastSeen ? "ok-text" : "muted"}`;
+  };
+  const timer = setInterval(showSeen, 3000);
+  showSeen();
+
+  // ----- Claude API
   $("#btn-key-save")?.addEventListener("click", async () => {
     const key = $("#api-key").value.trim();
     if (!key) return msg("Paste your API key first.", false);
@@ -682,7 +721,7 @@ $("#btn-settings").addEventListener("click", async () => {
         <label>Specialist model<select name="agentModel">${opt(MODELS, st.agentModel)}</select></label>
         <label>Specialist effort<select name="agentEffort">${opt(EFFORTS, st.agentEffort)}</select></label>
       </div>
-      <p class="tiny muted">${app.apiStatus.mode === "openai" ? `<b>These model choices are not used right now:</b> agents run on ${esc(app.apiStatus.label)} (<a href="#" data-open-api>change</a>).` : `Models run on your Claude API key (<a href="#" data-open-api>${app.apiStatus.mode === "demo" ? "currently Demo mode" : "change"}</a>).`} Claude Opus 5.6 needs your organization to have 30-day data retention; if a request is refused for that, pick another model.</p>
+      <p class="tiny muted">${app.apiStatus.mode === "openai" ? `<b>These model choices are not used right now:</b> agents run on ${esc(app.apiStatus.label)} (<a href="#" data-open-api>change</a>).` : app.apiStatus.mode === "mcp" ? `<b>Budget, model and effort are not used right now:</b> Claude Code decides them (<a href="#" data-open-api>change</a>).` : `Models run on your Claude API key (<a href="#" data-open-api>${app.apiStatus.mode === "demo" ? "currently Demo mode" : "change"}</a>).`} Claude Opus 5.6 needs your organization to have 30-day data retention; if a request is refused for that, pick another model.</p>
       <p class="tiny muted">Spent so far: $${s.usage.costUsd.toFixed(2)} over ${s.usage.calls} model calls (${(s.usage.inputTokens / 1000).toFixed(0)}k in / ${(s.usage.outputTokens / 1000).toFixed(0)}k out, ${(s.usage.cacheReadTokens / 1000).toFixed(0)}k cached).</p>
       <div class="modal-actions"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div>
     </form>

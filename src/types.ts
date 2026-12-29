@@ -29,6 +29,8 @@ export interface Task {
   attempts: number;
   report?: string;
   filesTouched?: string[];
+  /** The CoS's direction for the current run, when Claude Code runs the specialist. */
+  instructions?: string;
   note?: string;
 }
 
@@ -100,6 +102,10 @@ export interface SessionState {
   queuedUserMessages: string[];
   settings: SessionSettings;
   usage: Usage;
+  /** File name under uploads/ when the Director brought their own GDD. */
+  uploadedGdd?: string;
+  /** Claude Code worked on this session since the in-app Chief of Staff last did. */
+  externalWork?: boolean;
   lastCheckpoint?: { at: string; dir: string; reason: string; wasRunning: boolean };
 }
 

@@ -16,17 +16,36 @@ npm install
 npm run demo
 ```
 
-**Real mode** uses Claude through your own API key:
+**Use your Claude Pro or Max plan, with no API key.** GameForge is also an MCP server, so your own Claude Code can connect to it and play the Chief of Staff:
+
+1. Install [Claude Code](https://code.claude.com/docs/en/setup) and sign in with your Claude account.
+2. Run `npm start`, open http://127.0.0.1:4173 and pick ⚙ Settings → AI provider → **Claude Code (Pro/Max)**.
+3. In a second terminal, in this folder:
+
+```bash
+npm run claude
+```
+
+The first time, trust the folder and approve the `gameforge` server. Then say what you want to make, or name a session to continue.
+- You talk to your Chief of Staff in Claude Code. The GameForge window is the live dashboard: GDD, board, files, the playable game and approvals. Notes you type there reach Claude Code at its next GameForge step.
+- Specialists run as Claude Code sub-agents that can only use GameForge's tools.
+- You can approve gates in the dashboard or in Claude Code, which asks you to confirm before it records your answer.
+- Agents share your plan's normal usage limits. Lower **Parallel agents** in the session's ⚙ menu to use them more slowly. If you hit a limit, open the session again later.
+- `npm run claude` ignores `ANTHROPIC_API_KEY`, because Claude Code would otherwise bill that key instead of using your plan.
+- GameForge never sees your Claude sign-in. Claude Code connects to GameForge, not the other way round.
+- To connect from any folder instead: `claude mcp add --scope user --transport http gameforge http://127.0.0.1:4173/mcp`
+
+**Claude API mode** runs everything in the GameForge window, through your own API key:
 
 ```bash
 npm start
 ```
 
-Open http://127.0.0.1:4173. Click **Connect Claude API** (or ⚙ Settings → Claude API), then paste a key from the [Claude Console](https://platform.claude.com/settings/keys). GameForge tests the key before saving it.
+Open http://127.0.0.1:4173. Pick ⚙ Settings → AI provider → **Claude API**, then paste a key from the [Claude Console](https://platform.claude.com/settings/keys). GameForge tests the key before saving it.
 - The key is stored only on your computer, in `data/app-settings.json`, readable only by your user account. The app never sends it back to the browser.
 - To remove the key, use **Remove saved key** in Settings.
 - If `ANTHROPIC_API_KEY` is set in the environment, GameForge uses it whenever no key has been saved in the app.
-- You can switch between **Claude**, **OpenAI-compatible** and **Demo** mode in Settings at any time, without restarting.
+- You can switch between **Claude Code**, **Claude API**, **OpenAI-compatible** and **Demo** mode in Settings at any time, without restarting.
 
 **OpenAI-compatible providers** also work: OpenCode Zen, OpenRouter, OpenAI, Ollama, LM Studio, or any server with a `/chat/completions` endpoint that supports tool calls.
 1. In ⚙ Settings → AI provider, pick **OpenAI-compatible** and choose a preset (or **Other** and type the base URL).
@@ -58,7 +77,7 @@ Defaults: every agent runs on `claude-opus-5-6`. The CoS uses effort `high` and 
 
 ## The flow
 
-1. **Open GameForge.** There is no sign-in. On first run, connect an AI provider (a Claude API key, or an OpenAI-compatible provider such as OpenCode) or pick Demo mode.
+1. **Open GameForge.** There is no sign-in. On first run, connect an AI provider (your Claude plan through Claude Code, a Claude API key, or an OpenAI-compatible provider such as OpenCode) or pick Demo mode.
 2. **Pick a session** or start a new one. Every session resumes exactly where it stopped.
 3. **GDD.** Either **upload** your own GDD (markdown, text or PDF), which the CoS maps into the studio's 14 GDD sections before asking about the gaps, or **build one from scratch** in a guided interview, section by section, with smart defaults. You sign off at the **GDD gate**.
 4. **Production.** The CoS writes a milestone and task plan (you approve it at the **plan gate**). It then delegates tasks to specialists, running independent tasks **in parallel**, and reads every report. It also files follow-up tasks, runs a QA pass and asks you to sign off each **milestone**. You can watch progress on the Production board, the Team view and the live Activity feed. You can play the build in the **▶ Play** tab at any time. Runtime errors from the game show up there with a "Send to Chief of Staff" button.
@@ -101,7 +120,8 @@ The default target is a **browser game**: HTML5 Canvas and vanilla ES modules, w
 - **Approval gates** hold the CoS's tool result until you answer. That state is persisted too, so a pending approval survives restarts.
 - **Local only, no sign-in.**
   - The server listens on `127.0.0.1` and refuses requests addressed to any other host name, which blocks DNS-rebinding attacks.
-  - Every request that changes something must carry an `X-GameForge` header. A web page on another site can't add that header, so it can't drive your studio.
+  - The MCP endpoint refuses any request that comes from a web page.
+  - Every other request that changes something must carry an `X-GameForge` header. A web page on another site can't add that header, so it can't drive your studio.
 - **Clear API errors.** A rejected key, a model your key can't use, or a rate limit stops the studio with a plain message saying what to fix. Unfinished tasks go back in the queue, and you press Resume once it's sorted.
 - **Untrusted paths.** Every file path a model supplies is confined to the session's workspace, symlinks included.
 - **Sandboxed preview.** The game preview runs in a sandboxed iframe with no access to the GameForge API. It is served behind a per-session secret URL.
@@ -113,6 +133,8 @@ src/server.ts     HTTP API, SSE, auth, game preview, signal handlers
 src/cos.ts        Chief of Staff loop, gates, delegation, checkpoints, session registry
 src/agents.ts     specialist sub-agent loop + workspace tools
 src/roster.ts     departments, roles, role system prompts
+src/mcp.ts        MCP server that lets Claude Code run the studio
+studio/           The folder Claude Code opens: connection, permissions, specialist agent
 src/apiconfig.ts  AI provider settings: key storage, Claude/OpenAI-compatible/Demo switch, connection tests
 src/openai.ts     OpenAI-compatible provider: translates the studio's conversations to /chat/completions
 src/llm.ts        Claude API calls (streaming, adaptive thinking, refusal fallbacks, compaction, caching), tool validation, cost tracking

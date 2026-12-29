@@ -4,6 +4,7 @@
   "description": "GameForge - an AI game studio: a Chief of Staff orchestrating a AAA-style team of Claude sub-agents.",
   "scripts": {
     "start": "tsx src/server.ts",
+    "claude": "node scripts/claude.mjs",
     "demo": "tsx src/server.ts --demo",
     "dev": "tsx watch --clear-screen=false --include \"skills/**/*.md\" src/server.ts --dev",
     "dev:demo": "tsx watch --clear-screen=false --include \"skills/**/*.md\" src/server.ts --dev --demo",
@@ -11,6 +12,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "express": "^5.3.0",
     "zod": "^4.6.7"
   },

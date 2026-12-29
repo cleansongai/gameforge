@@ -49,7 +49,7 @@ export interface AgentContext {
   onUsage: () => void;
 }
 
-const ReportSchema = z.object({
+export const ReportSchema = z.object({
   summary: z.string().describe("What now exists and works, in a few sentences"),
   files: z.array(z.string()).describe("Every file you created or changed"),
   decisions: z.string().describe("Notable decisions and why"),
@@ -119,6 +119,33 @@ export function buildAgentTools(ws: Workspace, touched: Set<string>): ToolDef[] 
   ];
 }
 
+/** Everything a specialist needs to know about its task, besides its role prompt. */
+export async function buildKickoff(session: SessionState, task: Task, instructions: string, ws: Workspace): Promise<string> {
+  const depReports = task.deps
+    .map((d) => session.tasks.find((t) => t.id === d))
+    .filter((t): t is Task => !!t && !!t.report)
+    .map((t) => `### ${t.id} - ${t.title} (${t.role})\n${t.report}`)
+    .join("\n\n");
+
+  return `# Project: ${session.title}
+
+${gddToMarkdown(session.gdd, session.title)}
+
+# Current project files
+${await ws.tree()}
+
+# Your task: ${task.id} - ${task.title}
+Milestone: ${task.milestone}
+Brief: ${task.brief}
+
+## Instructions from the Chief of Staff
+${instructions || "(none beyond the brief)"}
+${task.attempts > 1 ? `\nNote: this is attempt #${task.attempts}. ${task.note ?? ""} Check what already exists in the workspace before redoing work.` : ""}
+${depReports ? `\n## Reports from tasks this one depends on\n${depReports}` : ""}
+
+Start by looking at the files you need, then do the work, then call submit_report.`;
+}
+
 export async function runSubAgent(ctx: AgentContext): Promise<AgentReport> {
   const { session, task, role, workspace: ws } = ctx;
   const touched = new Set<string>();
@@ -140,30 +167,7 @@ export async function runSubAgent(ctx: AgentContext): Promise<AgentReport> {
   const apiTools = tools.map((t) => toApiTool(t as ToolDef));
   const system = buildRoleSystemPrompt(role, renderSkills(role.skills));
 
-  const depReports = task.deps
-    .map((d) => session.tasks.find((t) => t.id === d))
-    .filter((t): t is Task => !!t && !!t.report)
-    .map((t) => `### ${t.id} - ${t.title} (${t.role})\n${t.report}`)
-    .join("\n\n");
-
-  const kickoff = `# Project: ${session.title}
-
-${gddToMarkdown(session.gdd, session.title)}
-
-# Current project files
-${await ws.tree()}
-
-# Your task: ${task.id} - ${task.title}
-Milestone: ${task.milestone}
-Brief: ${task.brief}
-
-## Instructions from the Chief of Staff
-${ctx.instructions || "(none beyond the brief)"}
-${task.attempts > 1 ? `\nNote: this is attempt #${task.attempts}. ${task.note ?? ""} Check what already exists in the workspace before redoing work.` : ""}
-${depReports ? `\n## Reports from tasks this one depends on\n${depReports}` : ""}
-
-Start by looking at the files you need, then do the work, then call submit_report.`;
-
+  const kickoff = await buildKickoff(session, task, ctx.instructions, ws);
   const messages: Msg[] = [{ role: "user", content: kickoff }];
   let turns = 0;
   let nudges = 0;

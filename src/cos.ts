@@ -30,9 +30,9 @@ import {
   type ToolUseBlock,
 } from "./llm.js";
 import { emptyGdd, GDD_KEYS, gddOutline, gddToMarkdown } from "./gdd.js";
-import { ROLES, roleById, rosterSummary } from "./roster.js";
+import { buildRoleSystemPrompt, ROLES, roleById, rosterSummary, type Role } from "./roster.js";
 import { renderSkills } from "./skills.js";
-import { runSubAgent, buildAgentTools } from "./agents.js";
+import { runSubAgent, buildAgentTools, buildKickoff, ReportSchema } from "./agents.js";
 import { Workspace } from "./workspace.js";
 import { emit } from "./events.js";
 import {
@@ -78,7 +78,22 @@ export function defaultSettings(autonomy: Autonomy = "semi"): SessionSettings {
 // ---------------------------------------------------------------------------
 // CoS system prompt (frozen per process so it caches; live state goes in turns)
 // ---------------------------------------------------------------------------
-const COS_SYSTEM = `You are the Chief of Staff (CoS) of GameForge, an AI game studio organised like a AAA team. You work for one human, "the Director", whose game this is. You never write game code yourself: you shape the vision with the Director, then plan and run production by delegating to your specialists, reviewing their reports, and keeping quality high.
+const IN_APP_PRODUCTION = `3. Production phase. Delegate tasks with delegate_task. Several delegate_task calls in one turn run in parallel - do this for independent tasks that touch different files. Read every report: if issues are reported, add follow-up tasks (add_tasks) for the owning role, or re-delegate with sharper instructions. Use check_project and read files yourself to verify claims. Run a qa_lead pass before you finish a milestone, then call request_approval with gate "milestone" and the milestone_id, summarising what is now playable.
+`;
+
+const EXTERNAL_PRODUCTION = `3. Production phase. delegate_task assigns a task and returns a short prompt. Start a sub-agent with exactly that prompt, using your Agent tool with subagent_type "gameforge-specialist" (or "general-purpose" if that type is not available). For independent tasks that touch different files, call delegate_task for each, then start those sub-agents together in one message. The specialist fetches its own role, skills and brief, so do not repeat them. When a sub-agent ends, call read_report for its task: if issues are reported, add follow-up tasks (add_tasks) for the owning role, or re-delegate with sharper instructions. If a sub-agent ended without submitting a report, set its task back to pending with update_task and delegate it again. Use check_project and read_file yourself to verify claims. Run a qa_lead pass before you finish a milestone, then call request_approval with gate "milestone" and the milestone_id, summarising what is now playable.
+`;
+
+const EXTERNAL_RULES = `
+
+# You are running inside Claude Code
+- Pass this session's session_id in every GameForge call. The Director watches the GDD, board, files and the playable game in the GameForge dashboard.
+- The game's files live in GameForge. Change them only through specialists and GameForge tools, never with your own file tools or shell.
+- request_approval does not wait. After calling it, end your turn and tell the Director they can answer in the dashboard or right here. If they answer here, record it with answer_approval, quoting their words. Never call answer_approval without a clear answer from them to that gate, and never answer it for them.
+- When the Director answers in the dashboard or leaves you a note there, it arrives with your next GameForge call; call get_status when they say they have answered.
+- This runs on the Director's Claude plan limits. Keep your messages short, don't re-read what you already know, and prefer one or two specialists at a time. All progress is saved, so if a limit is reached they can open the session again later.`;
+
+const cosPrompt = (inClaudeCode: boolean) => `You are the Chief of Staff (CoS) of GameForge, an AI game studio organised like a AAA team. You work for one human, "the Director", whose game this is. You never write game code yourself: you shape the vision with the Director, then plan and run production by delegating to your specialists, reviewing their reports, and keeping quality high.
 
 # Your team (role ids for delegation)
 ${rosterSummary()}
@@ -86,8 +101,7 @@ ${rosterSummary()}
 # How a session runs
 1. GDD phase. Either (a) the Director uploaded a GDD: map it faithfully into the studio's GDD sections with update_gdd_section, keep their intent and wording, then list the gaps and ask about them; or (b) build the GDD from scratch through a friendly interview, section by section in order. For each section ask 1-3 focused questions with concrete options and a recommended default, then write the section yourself and save it. You may fill several sections from one rich answer. When every section is written, call request_approval with gate "gdd".
 2. Planning phase. Break the approved GDD into milestones and tasks with create_plan (see the production-planning skill). Each task names exactly one role id, a concrete brief with acceptance criteria and the files to touch, and its dependencies. Then call request_approval with gate "plan", summarising the milestones and how many tasks each department has.
-3. Production phase. Delegate tasks with delegate_task. Several delegate_task calls in one turn run in parallel - do this for independent tasks that touch different files. Read every report: if issues are reported, add follow-up tasks (add_tasks) for the owning role, or re-delegate with sharper instructions. Use check_project and read files yourself to verify claims. Run a qa_lead pass before you finish a milestone, then call request_approval with gate "milestone" and the milestone_id, summarising what is now playable.
-4. When every milestone is approved, call finish_project with a summary, then tell the Director how to play.
+${inClaudeCode ? EXTERNAL_PRODUCTION : IN_APP_PRODUCTION}4. When every milestone is approved, call finish_project with a summary, then tell the Director how to play.
 
 # Autonomy
 The studio status line tells you the autonomy mode:
@@ -103,7 +117,11 @@ Never stall: in production, if you end your turn without a tool call, the studio
 - After an emergency checkpoint and resume, check the board and workspace (tasks that were interrupted are back to pending and may have partial work) before continuing.
 
 # Skills
-${renderSkills(["gdd-authoring", "production-planning", "studio-conventions"])}`;
+${renderSkills(["gdd-authoring", "production-planning", "studio-conventions"])}${inClaudeCode ? EXTERNAL_RULES : ""}`;
+
+const COS_SYSTEM = cosPrompt(false);
+/** The Chief of Staff's playbook when Claude Code plays the role through the MCP server. */
+export const externalPlaybook = () => cosPrompt(true);
 
 // ---------------------------------------------------------------------------
 // tiny semaphore for parallel sub-agents
@@ -160,7 +178,15 @@ export class SessionRunner {
   private cosApiTools: ApiTool[];
   private stopAs: "paused" | "checkpointed" = "paused";
 
-  constructor(state: SessionState, private provider: ModelProvider) {
+  /** Files each specialist has changed in its current run (Claude Code sessions). */
+  private touched = new Map<string, Set<string>>();
+
+  constructor(
+    state: SessionState,
+    private provider: ModelProvider,
+    /** True while Claude Code, not the in-app loop, plays the Chief of Staff. */
+    private external: () => boolean = () => false,
+  ) {
     this.state = state;
     this.history = readJsonSync<Msg[]>(cosHistoryFile(state.id), []);
     this.ws = new Workspace(workspaceDir(state.id));
@@ -200,7 +226,8 @@ export class SessionRunner {
   private statusLine(): string {
     const s = this.state;
     const done = s.tasks.filter((t) => t.status === "done").length;
-    return `[Studio system] phase=${s.phase}; autonomy=${s.settings.autonomy}; spent $${s.usage.costUsd.toFixed(2)} of $${s.settings.budgetUsd.toFixed(2)} budget; tasks done ${done}/${s.tasks.length}.`;
+    const budget = this.external() ? "" : ` spent $${s.usage.costUsd.toFixed(2)} of $${s.settings.budgetUsd.toFixed(2)} budget;`;
+    return `[Studio system] phase=${s.phase}; autonomy=${s.settings.autonomy};${budget} tasks done ${done}/${s.tasks.length}.`;
   }
 
   // ------------------------------------------------------------ public API
@@ -216,7 +243,7 @@ export class SessionRunner {
       return;
     }
     this.chat("user", text);
-    if (this.busy) {
+    if (this.busy || this.external()) {
       this.state.queuedUserMessages.push(text);
       await this.save();
       return;
@@ -226,7 +253,7 @@ export class SessionRunner {
     this.run();
   }
 
-  async answerApproval(approve: boolean, feedback: string): Promise<void> {
+  async answerApproval(approve: boolean, feedback: string): Promise<string> {
     const pa = this.state.pendingApproval;
     if (!pa) throw new Error("Nothing is waiting for approval");
     if (this.busy) throw new Error("The studio is busy; try again in a moment");
@@ -241,18 +268,36 @@ export class SessionRunner {
       this.chat("user", `✏️ Changes requested on "${pa.title}":\n${feedback}`);
       await this.activity("Director", "approval", `Requested changes on ${pa.gate}: ${feedback.slice(0, 200)}`);
     }
-    const content: ToolResult[] = [
-      ...pa.heldResults.map((r) => ({ type: "tool_result" as const, ...r })),
-      { type: "tool_result", tool_use_id: pa.toolUseId, content: `${resultText}\n${this.statusLine()}` },
-    ];
     this.state.pendingApproval = null;
-    this.history.push({ role: "user", content });
-    await this.saveHistory();
-    this.run();
+    const fromClaudeCode = pa.toolUseId.startsWith(EXTERNAL_GATE);
+    if (!fromClaudeCode) {
+      const content: ToolResult[] = [
+        ...pa.heldResults.map((r) => ({ type: "tool_result" as const, ...r })),
+        { type: "tool_result", tool_use_id: pa.toolUseId, content: `${resultText}\n${this.statusLine()}` },
+      ];
+      this.history.push({ role: "user", content });
+      await this.saveHistory();
+    }
+    // Whoever plays the CoS now may not be who asked: leave the decision in the inbox.
+    if (fromClaudeCode || this.external()) this.state.queuedUserMessages.push(`${STUDIO_NOTE} Decision on "${pa.title}": ${resultText}`);
+    if (this.external()) {
+      this.state.status = this.externalStatus();
+      await this.save();
+    } else this.run();
+    return resultText;
   }
 
   async pause(): Promise<void> {
-    if (!this.busy) return;
+    if (!this.busy) {
+      if (!this.state.tasks.some((t) => t.status === "in_progress")) return;
+      // Specialists are running in Claude Code: their next GameForge call is refused.
+      this.requeueRunning();
+      this.state.status = "paused";
+      this.state.statusDetail = "Paused by the Director";
+      this.chat("system", "Paused by the Director. Press Resume to continue.");
+      await this.save();
+      return;
+    }
     this.stopAs = "paused";
     await this.stop();
     this.chat("system", "Paused by the Director. Press Resume to continue.");
@@ -265,6 +310,20 @@ export class SessionRunner {
     if (s.pendingApproval) {
       s.status = "awaiting_approval";
       s.statusDetail = undefined;
+      await this.save();
+      return;
+    }
+    if (this.external()) {
+      const stopped = s.tasks.filter((t) => t.note?.startsWith("Interrupted"));
+      for (const t of stopped) t.note = t.note!.replace(/^Interrupted/, "Previously interrupted");
+      s.queuedUserMessages.push(
+        `${STUDIO_NOTE} The session was stopped and has been resumed.${
+          stopped.length ? ` These tasks are back to pending and may have partial work: ${stopped.map((t) => t.id).join(", ")}. Delegate them again.` : ""
+        }`,
+      );
+      s.status = this.externalStatus();
+      s.statusDetail = undefined;
+      this.chat("system", "Session resumed. Carry on in Claude Code.");
       await this.save();
       return;
     }
@@ -298,12 +357,12 @@ export class SessionRunner {
   }
 
   async checkpoint(reason: string): Promise<{ id: string; dir: string; files: number; wasRunning: boolean }> {
-    const wasRunning = this.busy;
+    const wasRunning = this.busy || this.state.tasks.some((t) => t.status === "in_progress");
     this.stopAs = "checkpointed";
     await this.stop();
     const s = this.state;
     // Anything still marked in progress (e.g. loop hit the stop timeout) is re-queued.
-    for (const t of s.tasks) if (t.status === "in_progress") this.requeue(t);
+    this.requeueRunning();
     const ts = new Date().toISOString().replace(/[:.]/g, "-");
     const dir = path.join(checkpointsDir(s.id), ts);
     if (!s.pendingApproval) {
@@ -348,9 +407,19 @@ export class SessionRunner {
     t.note = "Interrupted by a stop/checkpoint before it finished; partial work may exist.";
   }
 
+  private requeueRunning(): void {
+    for (const t of this.state.tasks) if (t.status === "in_progress") this.requeue(t);
+  }
+
   // ------------------------------------------------------------ the loop
   private run(): void {
     if (this.loop) return;
+    if (this.state.externalWork) {
+      this.state.externalWork = false;
+      this.state.queuedUserMessages.push(
+        `${STUDIO_NOTE} This session was last run from Claude Code, and that work is not in this conversation. Call get_status and read_gdd before anything else.`,
+      );
+    }
     this.abortCtl = new AbortController();
     const signal = this.abortCtl.signal;
     this.state.status = "running";
@@ -460,7 +529,7 @@ export class SessionRunner {
   private flushQueuedMessages(): void {
     const q = this.state.queuedUserMessages;
     if (!q.length) return;
-    const text = q.map((m) => `[Director] ${m}`).join("\n\n");
+    const text = q.map(inboxLine).join("\n\n");
     q.length = 0;
     const last = this.history[this.history.length - 1];
     // The tail user turn has not been sent yet, so adding to it is safe.
@@ -496,7 +565,7 @@ export class SessionRunner {
         toolUseId: g.id,
         heldResults: [],
       };
-      if (this.state.settings.autonomy === "full" || (this.state.settings.autonomy === "semi" && input.gate === "delegation")) {
+      if (this.autoApproves(input.gate)) {
         const effect = this.applyApproval(pa);
         reply(`APPROVED automatically (${this.state.settings.autonomy} autonomy). ${effect}`);
         await this.activity("System", "approval", `Auto-approved ${input.gate}: ${input.title}`);
@@ -514,6 +583,11 @@ export class SessionRunner {
     this.chat("system", `🟡 Approval needed: ${holding.title}`);
     await this.activity("CoS", "approval", `Requested approval (${holding.gate}): ${holding.title}`);
     return true;
+  }
+
+  private autoApproves(gate: PendingApproval["gate"]): boolean {
+    const a = this.state.settings.autonomy;
+    return a === "full" || (a === "semi" && gate === "delegation");
   }
 
   private validateGate(i: z.infer<typeof APPROVAL_TOOL.schema>): string | null {
@@ -671,10 +745,11 @@ export class SessionRunner {
         run: async (i) => {
           const t = s().tasks.find((x) => x.id === i.task_id);
           if (!t) throw new Error(`No task ${i.task_id}`);
-          if (t.status === "in_progress") throw new Error("That task is running right now.");
+          if (t.status === "in_progress" && !this.external()) throw new Error("That task is running right now.");
           if (i.status) t.status = i.status;
           if (i.brief) t.brief = i.brief;
           if (i.note !== undefined) t.note = i.note;
+          if (this.external()) s().status = this.externalStatus();
           await this.save();
           return `Task ${t.id} is now ${t.status}.`;
         },
@@ -718,10 +793,9 @@ export class SessionRunner {
     ];
   }
 
-  private async delegate(taskId: string, instructions: string): Promise<string> {
+  /** Every rule a delegation must meet, whoever runs the specialist. */
+  private delegationTarget(taskId: string): { task: Task; role: Role } {
     const s = this.state;
-    const signal = this.abortCtl?.signal;
-    if (!signal) throw new Error("Not running");
     if (s.phase !== "production") throw new Error("Delegation starts once the plan is approved.");
     if (s.settings.autonomy === "supervised" && !this.delegationApproved)
       throw new Error('Supervised mode: call request_approval with gate "delegation" for this round first.');
@@ -733,6 +807,15 @@ export class SessionRunner {
     if (unmet.length) throw new Error(`${taskId} depends on unfinished tasks: ${unmet.join(", ")}`);
     const role = roleById(task.role);
     if (!role) throw new Error(`Unknown role ${task.role}`);
+    return { task, role };
+  }
+
+  private async delegate(taskId: string, instructions: string): Promise<string> {
+    if (this.external()) return this.assign(taskId, instructions);
+    const s = this.state;
+    const signal = this.abortCtl?.signal;
+    if (!signal) throw new Error("Not running");
+    const { task, role } = this.delegationTarget(taskId);
 
     await this.agents.acquire(signal);
     try {
@@ -772,9 +855,179 @@ export class SessionRunner {
       this.agents.release();
     }
   }
+
+  // ------------------------------------------------------------ driven from Claude Code (see mcp.ts)
+  /** Tool definitions without a session, for listing. Only `run` needs a real one. */
+  static toolDefs(): ToolDef[] {
+    return (Object.create(SessionRunner.prototype) as SessionRunner).buildCosTools();
+  }
+
+  private externalStatus(): SessionState["status"] {
+    if (this.state.pendingApproval) return "awaiting_approval";
+    return this.state.tasks.some((t) => t.status === "in_progress") ? "running" : "idle";
+  }
+
+  /** The Director switched who plays the CoS: stop whatever the previous one had running. */
+  async handover(): Promise<void> {
+    if (this.busy || this.state.tasks.some((t) => t.status === "in_progress")) await this.pause();
+  }
+
+  private assertExternal(changes: boolean): void {
+    const s = this.state;
+    if (this.busy) throw new Error("The in-app Chief of Staff is still stopping. Try again in a moment.");
+    if (changes && (s.status === "paused" || s.status === "checkpointed"))
+      throw new Error(
+        `The studio is stopped (${s.statusDetail ?? s.status}). Stop working and tell the Director. Call resume_session only when they ask you to carry on.`,
+      );
+    s.externalWork = true;
+  }
+
+  /** Notes and decisions the Director left in the dashboard. */
+  async takeInbox(): Promise<string> {
+    const q = this.state.queuedUserMessages;
+    if (!q.length) return "";
+    const text = q.map(inboxLine).join("\n\n");
+    q.length = 0;
+    await this.save();
+    return text;
+  }
+
+  async externalOpen(): Promise<string> {
+    this.assertExternal(false);
+    const s = this.state;
+    if (s.status === "error") {
+      s.status = this.externalStatus();
+      s.statusDetail = undefined;
+    }
+    await this.save();
+    const stopped = s.status === "paused" || s.status === "checkpointed" ? `\n\nThe studio is stopped (${s.statusDetail ?? s.status}). If the Director asked you to continue, call resume_session.` : "";
+    return `${await this.cosTools.get("get_status")!.run({})}${this.gateText()}${stopped}`;
+  }
+
+  private gateText(): string {
+    const pa = this.state.pendingApproval;
+    return pa ? `\n\n# Waiting for the Director\n${pa.gate} gate: ${pa.title}\n${pa.summary}` : "";
+  }
+
+  /** One Chief of Staff tool call. */
+  async externalCosTool(name: string, input: Record<string, unknown>): Promise<string> {
+    const readOnly = READ_ONLY_TOOLS.has(name);
+    this.assertExternal(!readOnly);
+    if (!readOnly && this.state.pendingApproval)
+      throw new Error(`Waiting for the Director's decision on "${this.state.pendingApproval.title}". End your turn and ask for it.`);
+    const out = await this.cosTools.get(name)!.run(input);
+    return name === "get_status" ? out + this.gateText() : out;
+  }
+
+  async externalRequestApproval(input: z.infer<typeof APPROVAL_TOOL.schema>): Promise<string> {
+    this.assertExternal(true);
+    const s = this.state;
+    if (s.pendingApproval) throw new Error(`"${s.pendingApproval.title}" is still waiting for the Director.`);
+    const problem = this.validateGate(input);
+    if (problem) throw new Error(problem);
+    const pa: PendingApproval = {
+      gate: input.gate,
+      title: input.title,
+      summary: input.summary,
+      milestoneId: input.milestone_id,
+      toolUseId: EXTERNAL_GATE + crypto.randomUUID(),
+      heldResults: [],
+    };
+    if (this.autoApproves(input.gate)) {
+      const effect = this.applyApproval(pa);
+      await this.save();
+      await this.activity("System", "approval", `Auto-approved ${input.gate}: ${input.title}`);
+      return `APPROVED automatically (${s.settings.autonomy} autonomy). ${effect}`;
+    }
+    s.pendingApproval = pa;
+    s.status = "awaiting_approval";
+    this.chat("system", `🟡 Approval needed: ${pa.title}`);
+    await this.save();
+    await this.activity("CoS", "approval", `Requested approval (${pa.gate}): ${pa.title}`);
+    return "WAITING for the Director. End your turn now: say what they are approving, and that they can answer in the dashboard or here.";
+  }
+
+  private async assign(taskId: string, instructions: string): Promise<string> {
+    const s = this.state;
+    const { task, role } = this.delegationTarget(taskId);
+    const working = s.tasks.filter((t) => t.status === "in_progress");
+    if (working.length >= s.settings.maxParallelAgents)
+      throw new Error(`${working.length} specialist(s) already working (${working.map((t) => t.id).join(", ")}), which is this session's limit. Wait for a report first.`);
+    task.status = "in_progress";
+    task.attempts++;
+    task.instructions = instructions;
+    task.report = undefined;
+    this.touched.set(task.id, new Set());
+    s.status = "running";
+    s.statusDetail = undefined;
+    await this.save();
+    await this.activity("CoS", "delegate", `${task.id} "${task.title}" -> ${role.title}`, task.id);
+    return `${task.id} is assigned to the ${role.title}. Start a sub-agent with this prompt:\n\nYou are a GameForge specialist. Call the gameforge get_assignment tool with session_id "${s.id}" and task_id "${task.id}", then follow what it returns.`;
+  }
+
+  private runningTask(taskId: string): { task: Task; role: Role } {
+    const task = this.state.tasks.find((t) => t.id === taskId);
+    if (!task) throw new Error(`No task ${taskId}`);
+    if (task.status !== "in_progress") throw new Error(`${taskId} is not assigned right now (status: ${task.status}); it was stopped or already reported. Stop working and end your turn.`);
+    return { task, role: roleById(task.role)! };
+  }
+
+  async externalAssignment(taskId: string): Promise<string> {
+    this.assertExternal(true);
+    const { task, role } = this.runningTask(taskId);
+    return `${buildRoleSystemPrompt(role, renderSkills(role.skills))}
+
+# Your tools
+Use only the GameForge tools, with session_id "${this.state.id}" and task_id "${task.id}" in every call. The project lives inside GameForge, so your own file tools and shell cannot see it. After submit_report, end with one short sentence; the CoS reads the report itself.
+
+${await buildKickoff(this.state, task, task.instructions ?? "", this.ws)}`;
+  }
+
+  /** A file or check call. With a task id it comes from that task's specialist. */
+  async externalFileTool(name: string, input: Record<string, unknown>, taskId?: string): Promise<string> {
+    this.assertExternal(!READ_ONLY_TOOLS.has(name));
+    const by = taskId ? this.runningTask(taskId) : null;
+    if (!by && !READ_ONLY_TOOLS.has(name)) throw new Error("Only a specialist with an assigned task can change files.");
+    const touched = (taskId && this.touched.get(taskId)) || new Set<string>();
+    if (taskId) this.touched.set(taskId, touched);
+    const tool = buildAgentTools(this.ws, touched).find((t) => t.name === name)!;
+    const label = `${name}${typeof input.path === "string" ? ` ${input.path}` : ""}`;
+    try {
+      const out = await tool.run(input);
+      if (by) await this.activity(by.role.title, "tool", label, taskId);
+      if (!READ_ONLY_TOOLS.has(name)) emit(this.state.id, "files", {});
+      return out;
+    } catch (err) {
+      if (by) await this.activity(by.role.title, "error", `${label} - ${err instanceof Error ? err.message.slice(0, 200) : err}`, taskId);
+      throw err;
+    }
+  }
+
+  async externalReport(taskId: string, r: z.infer<typeof ReportSchema>): Promise<string> {
+    this.assertExternal(true);
+    const { task, role } = this.runningTask(taskId);
+    task.filesTouched = [...new Set([...r.files, ...(this.touched.get(taskId) ?? [])])];
+    task.report = `Outcome: completed\nSummary: ${r.summary}\nFiles: ${task.filesTouched.join(", ") || "none"}\nDecisions: ${r.decisions || "-"}\nIssues: ${r.issues || "-"}\nHandoff: ${r.handoff || "-"}`;
+    task.status = "done";
+    task.note = undefined;
+    this.touched.delete(taskId);
+    // A supervised round ends when its last specialist reports.
+    if (!this.state.tasks.some((t) => t.status === "in_progress")) this.delegationApproved = false;
+    this.state.status = this.externalStatus();
+    await this.save();
+    emit(this.state.id, "files", {});
+    await this.activity(role.title, "report", `${task.id}: completed - ${r.summary.slice(0, 300)}`, task.id);
+    return "Report received. Your task is complete; stop here.";
+  }
 }
 
-const APPROVAL_TOOL = defineTool({
+/** Prefix of approval ids for gates that Claude Code requested (no in-app tool call to answer). */
+const EXTERNAL_GATE = "mcp:";
+const STUDIO_NOTE = "[Studio system]";
+const READ_ONLY_TOOLS = new Set(["get_status", "read_gdd", "list_files", "read_file", "search_files", "check_project"]);
+const inboxLine = (m: string) => (m.startsWith(STUDIO_NOTE) ? m : `[Director] ${m}`);
+
+export const APPROVAL_TOOL = defineTool({
   name: "request_approval",
   description:
     "Ask the Director to approve a gate: gdd (whole GDD written), plan (production plan ready), milestone (milestone complete; give milestone_id), delegation (supervised mode only: next round of tasks). Your turn pauses until they answer; the result says APPROVED or CHANGES REQUESTED with their feedback.",
@@ -805,7 +1058,15 @@ function validateTasks(tasks: z.infer<typeof TaskInput>[], milestoneIds: string[
 // ---------------------------------------------------------------------------
 export class Studio {
   private runners = new Map<string, SessionRunner>();
-  constructor(private provider: ModelProvider) {}
+  constructor(
+    private provider: ModelProvider,
+    private external: () => boolean = () => false,
+  ) {}
+
+  /** Call before switching who plays the Chief of Staff. */
+  async handover(): Promise<void> {
+    await Promise.all([...this.runners.values()].map((r) => r.handover()));
+  }
 
   /** On boot: a session that was running when the process died is recovered to a resumable state. */
   recoverCrashed(): string[] {
@@ -830,7 +1091,7 @@ export class Studio {
     if (live) return live;
     const s = loadSession(id);
     if (!s) return null;
-    const r = new SessionRunner(s, this.provider);
+    const r = new SessionRunner(s, this.provider, this.external);
     this.runners.set(id, r);
     return r;
   }
@@ -864,7 +1125,7 @@ export class Studio {
     };
     await fsp.mkdir(sessionDir(s.id), { recursive: true });
     await saveSession(s);
-    const r = new SessionRunner(s, this.provider);
+    const r = new SessionRunner(s, this.provider, this.external);
     this.runners.set(s.id, r);
     return r;
   }

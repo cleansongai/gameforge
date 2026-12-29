@@ -21,7 +21,7 @@
     <p class="muted">Pick up where you left off, or start a new game.</p>
     <div id="connect-card" class="connect-card hidden">
       <div class="connect-icon">🔌</div>
-      <div class="connect-text"><b>Connect GameForge to an AI provider</b><div class="muted tiny">Paste a Claude API key (best results) or a key for an OpenAI-compatible provider such as OpenCode. Keys are saved only on this computer. Or try the studio first in Demo mode, which uses scripted agents and makes no API calls.</div></div>
+      <div class="connect-text"><b>Connect GameForge to an AI provider</b><div class="muted tiny">Use your Claude Pro or Max plan through Claude Code, or paste a Claude API key or a key for an OpenAI-compatible provider such as OpenCode. Keys are saved only on this computer. Or try the studio first in Demo mode, which uses scripted agents and makes no API calls.</div></div>
       <button class="btn primary" data-open-api>Connect AI provider</button>
       <button class="btn" id="btn-try-demo">Try Demo mode</button>
     </div>
@@ -47,6 +47,7 @@
   <div class="studio-body">
     <aside class="chat-panel">
       <div class="panel-head"><span class="avatar cos">CoS</span><div><b>Chief of Staff</b><div class="muted tiny">Runs your studio</div></div></div>
+      <div id="cc-banner" class="cc-banner tiny hidden"></div>
       <div id="approval" class="approval hidden"></div>
       <div id="chat-log" class="chat-log"></div>
       <form id="chat-form" class="chat-form">

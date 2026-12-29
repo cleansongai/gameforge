@@ -1,6 +1,7 @@
-// AI provider hookup for a local, single-user app. Three modes:
+// AI provider hookup for a local, single-user app. Four modes:
 //  - claude: the Claude API with the Director's key (best results; all features)
 //  - openai: any OpenAI-compatible endpoint (OpenCode Zen, OpenRouter, OpenAI, Ollama, LM Studio...)
+//  - mcp:    GameForge calls no model; the Director's own Claude Code connects to it (see mcp.ts)
 //  - demo:   scripted agents, no API calls
 // Keys are stored only on this machine (data/app-settings.json, owner-only)
 // and are never sent back to the browser.
@@ -11,7 +12,7 @@ import { DemoProvider } from "./mock.js";
 import { OpenAICompatProvider } from "./openai.js";
 import { DATA_DIR, readJsonSync, writeFileAtomic } from "./store.js";
 
-export type ApiMode = "claude" | "openai" | "demo";
+export type ApiMode = "claude" | "openai" | "mcp" | "demo";
 
 export interface OpenAIPreset {
   id: string;
@@ -112,7 +113,7 @@ export class ApiConfig implements ModelProvider {
 
   constructor(private demoForced: boolean) {
     this.settings = readJsonSync<StoredSettings>(FILE, { mode: "claude" });
-    if (!["claude", "openai", "demo"].includes(this.settings.mode)) this.settings.mode = "claude";
+    if (!["claude", "openai", "mcp", "demo"].includes(this.settings.mode)) this.settings.mode = "claude";
     this.settings.openai = { ...defaultOpenAI(), ...this.settings.openai };
     this.applyPrices();
   }
@@ -138,9 +139,9 @@ export class ApiConfig implements ModelProvider {
     const preset = OPENAI_PRESETS.find((p) => p.id === openai.preset);
     const openaiReady = !!openai.baseUrl && !!openai.cosModel && !!openai.agentModel && (!!oaiKey || !preset?.needsKey);
     const mode = this.mode;
-    const ready = mode === "demo" || (mode === "claude" ? keySource !== "none" : openaiReady);
+    const ready = mode === "demo" || mode === "mcp" || (mode === "claude" ? keySource !== "none" : openaiReady);
     const label =
-      mode === "demo" ? "Demo mode" : mode === "claude" ? "Claude API" : `${preset && preset.id !== "custom" ? preset.label : "OpenAI-compatible"}${openai.cosModel ? ` · ${openai.cosModel}` : ""}`;
+      mode === "demo" ? "Demo mode" : mode === "mcp" ? "Claude Code" : mode === "claude" ? "Claude API" : `${preset && preset.id !== "custom" ? preset.label : "OpenAI-compatible"}${openai.cosModel ? ` · ${openai.cosModel}` : ""}`;
     return {
       mode,
       demoForced: this.demoForced,
@@ -153,7 +154,8 @@ export class ApiConfig implements ModelProvider {
     };
   }
 
-  call(o: CallOptions): Promise<ModelMessage> {
+  async call(o: CallOptions): Promise<ModelMessage> {
+    if (this.mode === "mcp") throw new Error("The studio is being run from Claude Code.");
     if (this.mode === "demo") return this.demo.call(o);
     if (this.mode === "openai") return this.openaiProvider().call(o);
     return this.claudeProvider().call(o);
@@ -225,7 +227,7 @@ export class ApiConfig implements ModelProvider {
       this.settings.apiKey = key;
     }
     if (change.openai) this.settings.openai = this.mergeOpenAI(change.openai);
-    if (change.mode === "claude" || change.mode === "demo" || change.mode === "openai") {
+    if (change.mode) {
       if (this.demoForced && change.mode !== "demo") throw new Error("GameForge was started with --demo. Restart it without --demo to use a real AI provider.");
       this.settings.mode = change.mode;
     }
