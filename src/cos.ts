@@ -427,6 +427,7 @@ export class SessionRunner {
     this.state.statusDetail = undefined;
     this.loop = this.drive(signal)
       .catch(async (err) => {
+        emit(this.state.id, "cos_end", {}); // the UI drops its typing bubble
         if (err instanceof AbortedError || signal.aborted) return;
         this.state.status = "error";
         this.state.statusDetail = describeApiError(err, this.state.settings.cosModel);

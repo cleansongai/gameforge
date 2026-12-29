@@ -3,8 +3,8 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { writeFileAtomic } from "./store.js";
+import { checkSyntax } from "./syntax.js";
 
 const MAX_FILE_BYTES = 400_000;
 const IGNORED = new Set([".git", "node_modules"]);
@@ -139,7 +139,7 @@ export class Workspace {
     return hits.length ? hits.join("\n") : "No matches";
   }
 
-  // Static checks for a no-build web game: JS syntax (via `node --check`),
+  // Static checks for a no-build web game: JS syntax (see syntax.ts),
   // relative import resolution, named-export existence, and the HTML entry point.
   async check(): Promise<string> {
     const files = await this.listFiles();
@@ -149,9 +149,9 @@ export class Workspace {
 
     for (const f of jsFiles) {
       const full = this.resolve(f.path);
-      const err = await nodeCheck(full);
-      if (err) problems.push(`SYNTAX ${f.path}: ${err}`);
       const src = await fsp.readFile(full, "utf8");
+      const err = await checkSyntax(src);
+      if (err) problems.push(`SYNTAX ${f.path}: ${err}`);
       exportsOf.set(f.path, collectExports(src));
     }
 
@@ -190,26 +190,6 @@ export class Workspace {
       ? `check_project found ${problems.length} problem(s):\n${problems.join("\n")}`
       : `check_project passed: ${jsFiles.length} JS file(s) parse, all relative imports and named exports resolve, entry point OK.`;
   }
-}
-
-function nodeCheck(file: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    // Workspace .js files are ES modules; `--input-type=module` only applies to
-    // stdin, so the source is piped in rather than passed as a path.
-    const child = spawn(process.execPath, ["--check", "--input-type=module"], { stdio: ["pipe", "ignore", "pipe"] });
-    let err = "";
-    child.stderr.on("data", (d) => (err += d));
-    child.on("close", (code) => {
-      if (code === 0) resolve(null);
-      else {
-        const line = err.match(/\[stdin\]:(\d+)/)?.[1];
-        const msg = err.split("\n").find((l) => /^\w*Error:/.test(l.trim())) ?? "syntax error";
-        resolve(`${line ? `line ${line}: ` : ""}${msg.trim()}`);
-      }
-    });
-    child.on("error", () => resolve(null));
-    fsp.readFile(file, "utf8").then((src) => child.stdin.end(src), () => child.stdin.end(""));
-  });
 }
 
 function collectExports(src: string): Set<string> | "any" {

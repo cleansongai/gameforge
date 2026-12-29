@@ -8,7 +8,8 @@
     "demo": "tsx src/server.ts --demo",
     "dev": "tsx watch --clear-screen=false --include \"skills/**/*.md\" src/server.ts --dev",
     "dev:demo": "tsx watch --clear-screen=false --include \"skills/**/*.md\" src/server.ts --dev --demo",
-    "typecheck": "tsc"
+    "typecheck": "tsc && tsc -p web",
+    "build:web": "node web/build.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
@@ -19,6 +20,9 @@
   "devDependencies": {
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.12",
+    "acorn": "^8.19.2",
+    "esbuild": "^0.28.2",
+    "sucrase": "^3.35.1",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2"
   },

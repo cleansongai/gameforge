@@ -27,7 +27,11 @@ function md(src) {
   return html;
 }
 
+// Set by the one-page web version (web/main.ts), where the studio runs in the page itself.
+const host = window.gfHost ?? null;
+
 async function api(path, opts = {}) {
+  if (host) return host.request(opts.method ?? (opts.body ? "POST" : "GET"), path, opts.body);
   const res = await fetch(path, {
     method: opts.method ?? (opts.body ? "POST" : "GET"),
     // Every call carries X-GameForge: the local server refuses state changes without it.
@@ -47,6 +51,19 @@ function toast(msg) {
   el.textContent = msg;
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 4000);
+}
+
+// An in-page dialog: web pages shown inside other pages can't use confirm().
+function ask(question, yes) {
+  return new Promise((resolve) => {
+    const box = document.createElement("div");
+    box.className = "modal ask";
+    box.innerHTML = `<div class="modal-card" role="alertdialog" aria-modal="true"><p>${esc(question)}</p><div class="modal-actions"><button class="btn" data-no>Cancel</button><button class="btn danger" data-yes>${esc(yes)}</button></div></div>`;
+    const done = (v) => { box.remove(); resolve(v); };
+    box.addEventListener("click", (e) => { if (e.target === box || e.target.closest("[data-no]")) done(false); else if (e.target.closest("[data-yes]")) done(true); });
+    document.body.appendChild(box);
+    $("[data-no]", box).focus();
+  });
 }
 
 const app = { apiStatus: null, roster: null, session: null, es: null, streamingEl: null, activeTab: "gdd", fileOpen: null };
@@ -81,12 +98,13 @@ async function showSessions() {
     card.addEventListener("click", () => openSession(s.id));
     card.querySelector(".del").addEventListener("click", async (e) => {
       e.stopPropagation();
-      if (!confirm(`Delete "${s.title}" and all its files? This cannot be undone.`)) return;
+      if (!(await ask(`Delete "${s.title}" and all its files? This cannot be undone.`, "Delete"))) return;
       try { await api(`/api/sessions/${s.id}`, { method: "DELETE" }); showSessions(); } catch (err) { toast(err.message); }
     });
     grid.appendChild(card);
   }
   $("#new-session").addEventListener("click", newSessionDialog);
+  $("#hosted-card").classList.toggle("hidden", !host || list.length > 0 || app.apiStatus?.mode === "demo");
 }
 
 function newSessionDialog() {
@@ -96,9 +114,9 @@ function newSessionDialog() {
       <label>Working title<input name="title" placeholder="e.g. Moonlit Courier" maxlength="80" /></label>
       <div class="muted tiny">How do you want to start?</div>
       <label class="choice"><input type="radio" name="mode" value="scratch" checked /><span><b>Build the GDD with my Chief of Staff</b><small>A guided interview, section by section, with smart defaults.</small></span></label>
-      <label class="choice"><input type="radio" name="mode" value="upload" /><span><b>Upload my own GDD</b><small>Markdown, text or PDF. The CoS reformats it and asks about gaps.</small></span></label>
+      <label class="choice"><input type="radio" name="mode" value="upload" /><span><b>Upload my own GDD</b><small>${host ? "Markdown or text" : "Markdown, text or PDF"}. The CoS reformats it and asks about gaps.</small></span></label>
       <div id="idea-wrap"><label>Your idea (optional)<textarea name="idea" rows="3" placeholder="A cozy farming game where crops are musical notes…"></textarea></label></div>
-      <div id="file-wrap" class="hidden"><label>GDD file<input type="file" name="file" accept=".md,.markdown,.txt,.pdf,.json" /></label></div>
+      <div id="file-wrap" class="hidden"><label>GDD file<input type="file" name="file" accept="${host ? ".md,.markdown,.txt,.json" : ".md,.markdown,.txt,.pdf,.json"}" /></label></div>
       <div class="muted tiny" style="margin-top:10px">Autonomy</div>
       <label class="choice"><input type="radio" name="autonomy" value="supervised" /><span><b>Supervised</b><small>You approve every round of delegation.</small></span></label>
       <label class="choice"><input type="radio" name="autonomy" value="semi" checked /><span><b>Semi-autonomous</b> (recommended)<small>The studio runs itself; you sign off on the GDD, the plan and each milestone.</small></span></label>
@@ -145,7 +163,7 @@ function fileToBase64(file) {
 
 // ===================================================================== studio
 async function openSession(id) {
-  location.hash = `#/s/${id}`;
+  location.hash = `#s-${id}`;
   show("studio");
   if (!app.roster) app.roster = await api("/api/roster");
   app.session = await api(`/api/sessions/${id}`);
@@ -160,7 +178,7 @@ async function openSession(id) {
 
 function openStream(id) {
   closeStream();
-  const es = new EventSource(`/api/sessions/${id}/events`);
+  const es = new (host?.EventSource ?? EventSource)(`/api/sessions/${id}/events`);
   app.es = es;
   es.addEventListener("state", (e) => {
     app.session = { ...app.session, ...JSON.parse(e.data) };
@@ -238,8 +256,9 @@ function renderTopbar() {
   const pct = Math.min(100, (100 * s.usage.costUsd) / Math.max(0.01, s.settings.budgetUsd));
   $("#spend-fill").style.width = pct + "%";
   $("#spend-fill").style.background = pct > 90 ? "var(--bad)" : pct > 70 ? "var(--warn)" : "var(--ok)";
-  $(".spend").title = inClaudeCode() ? "Claude Code uses your own Claude plan or key; GameForge can't see the cost" : "Spend against budget";
-  $("#spend-text").textContent = inClaudeCode() ? "Your Claude plan" : `$${s.usage.costUsd.toFixed(2)} / $${s.settings.budgetUsd}`;
+  const spend = `$${s.usage.costUsd.toFixed(2)} / $${s.settings.budgetUsd}`;
+  $(".spend").title = inClaudeCode() ? "Claude Code uses your own Claude plan or key; GameForge can't see the cost" : onPlan() ? HOSTED_SPEND : "Spend against budget";
+  $("#spend-text").textContent = inClaudeCode() ? "Your Claude plan" : onPlan() ? `${s.usage.calls} calls · est. ${spend}` : spend;
   const btn = $("#btn-pause");
   const stopped = ["paused", "checkpointed", "error"].includes(s.status);
   btn.textContent = s.status === "running" ? "Pause" : stopped ? "Resume" : "Pause";
@@ -248,6 +267,7 @@ function renderTopbar() {
 }
 
 function renderApproval() {
+  $('[data-tab="chat"]').classList.toggle("alert", !!app.session.pendingApproval);
   const pa = app.session.pendingApproval;
   const box = $("#approval");
   if (!pa) { box.classList.add("hidden"); box.innerHTML = ""; return; }
@@ -275,11 +295,12 @@ function renderGdd() {
   const s = app.session;
   const done = s.gdd.filter((x) => x.content).length;
   $("#tab-gdd").innerHTML = `
-    <div class="gdd-head"><h2>Game Design Document</h2><span class="muted">${done}/${s.gdd.length} sections written${s.gddSource === "upload" ? " · from your upload" : ""}</span><div class="spacer"></div><a class="btn ghost" href="/api/sessions/${s.id}/gdd.md">⬇ Download .md</a></div>
+    <div class="gdd-head"><h2>Game Design Document</h2><span class="muted">${done}/${s.gdd.length} sections written${s.gddSource === "upload" ? " · from your upload" : ""}</span><div class="spacer"></div>${host ? `<button class="btn ghost" id="btn-gdd-md">⬇ Download .md</button>` : `<a class="btn ghost" href="/api/sessions/${s.id}/gdd.md">⬇ Download .md</a>`}</div>
     <div class="gdd-grid">${s.gdd
       .map((sec) => `<div class="gdd-sec ${sec.content ? "" : "empty"}"><h3>${esc(sec.title)} <span class="badge ${sec.status}">${sec.status}</span></h3>
         <div class="md">${sec.content ? md(sec.content) : `<p class="muted">${esc(sec.guidance)}</p>`}</div></div>`)
       .join("")}</div>`;
+  $("#btn-gdd-md")?.addEventListener("click", () => host.downloadGdd(s.id).catch((e) => toast(e.message)));
 }
 
 const roleInfo = (id) => app.roster?.roles.find((r) => r.id === id) ?? { title: id, department: "" };
@@ -387,6 +408,11 @@ window.addEventListener("message", (e) => {
 function loadGame() {
   gameErrors.length = 0;
   renderGameErrors();
+  if (host) {
+    const id = app.session.id;
+    host.gameHtml(id).then((html) => { if (app.session?.id === id) $("#game-frame").srcdoc = html; }).catch((e) => toast(e.message));
+    return;
+  }
   $("#game-frame").src = gameUrl() + `?t=${Date.now()}`;
   $("#btn-open-game").href = gameUrl();
 }
@@ -406,12 +432,18 @@ function addActivity(a, live = true) {
   if (live && a.kind === "report" && app.activeTab === "play") loadGame();
 }
 
+// On narrow screens the chat is one of the tabs instead of a side panel.
+const narrow = matchMedia("(max-width: 900px)");
+narrow.addEventListener("change", () => { if (!narrow.matches && app.activeTab === "chat") setTab("gdd"); });
+
 function setTab(tab) {
   app.activeTab = tab;
+  $(".studio-body").dataset.tab = tab;
   $$("#work-tabs .tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === tab));
   $$(".work-panel .tab-body").forEach((b) => b.classList.toggle("hidden", b.id !== `tab-${tab}`));
   if (tab === "files") renderFiles();
   if (tab === "play") loadGame();
+  if (tab === "chat") scrollChat();
 }
 $$("#work-tabs .tab").forEach((t) => t.addEventListener("click", () => setTab(t.dataset.tab)));
 $("#btn-reload-game").addEventListener("click", loadGame);
@@ -478,14 +510,16 @@ $("#btn-global-settings").addEventListener("click", () => {
 });
 
 // ===================================================================== AI provider hookup
+const HOSTED_SPEND = "Runs on your Claude plan, so there is nothing extra to pay. The dollar figure is a rough estimate of the same work at API prices; the budget cap uses it to stop long runs.";
+const onPlan = () => app.apiStatus?.mode === "hosted";
 function renderApiStatus() {
   const st = app.apiStatus;
   if (!st) return;
   for (const chip of $$(".mode-chip")) {
     chip.className = `mode-chip ${st.mode === "demo" ? "demo" : st.ready ? "ok" : "off"}`;
-    chip.textContent = st.mode === "demo" ? "Demo mode" : st.ready ? `● ${st.label}` : st.mode === "claude" ? "○ Claude not connected" : "○ AI provider not set up";
+    chip.textContent = st.mode === "demo" ? "Demo mode" : st.hosted && !st.ready ? "○ Claude not available here" : st.ready ? `● ${st.label}` : st.mode === "claude" ? "○ Claude not connected" : "○ AI provider not set up";
   }
-  $("#connect-card")?.classList.toggle("hidden", st.ready);
+  $("#connect-card")?.classList.toggle("hidden", st.ready || !!host);
   document.body.classList.toggle("mode-mcp", st.mode === "mcp");
   renderClaudeCodeBanner();
 }
@@ -546,6 +580,15 @@ function openaiFields(st, presetId) {
 function apiBlockHtml(st) {
   const choice = (value, title, text) =>
     `<label class="choice"><input type="radio" name="api-mode" value="${value}" ${st.mode === value ? "checked" : ""} ${st.demoForced && value !== "demo" ? "disabled" : ""} /><span><b>${title}</b><small>${text}</small></span></label>`;
+  if (st.hosted) return `<div class="api-block">
+    <h3>Who runs the agents</h3>
+    <div class="mode-switch">
+      ${choice("hosted", "Your Claude plan", "Real agents. Claude asks you once for permission, then uses your plan's limits.")}
+      ${choice("demo", "Demo", "Scripted agents build a small sample game. Uses nothing.")}
+    </div>
+    <p id="api-msg" class="tiny"></p>
+    <p class="tiny muted">${st.saved ? "Your games are saved in this browser only. Download a project to keep a copy or move it." : "This page can't save here: your games are lost when you close it. Download anything you want to keep."} The version you run on your computer also supports Claude Code, API keys and OpenAI-compatible providers.</p>
+  </div>`;
   return `<div class="api-block">
     <h3>AI provider</h3>
     <div class="mode-switch">
@@ -589,15 +632,17 @@ function wireApiBlock() {
     if (src) src.textContent = `· ${keySourceText(st)}`;
   };
   for (const r of $$('input[name="api-mode"]')) r.addEventListener("change", async () => {
-    $("#api-mcp-area").classList.toggle("hidden", r.value !== "mcp");
-    $("#api-claude-area").classList.toggle("hidden", r.value !== "claude");
-    $("#api-openai-area").classList.toggle("hidden", r.value !== "openai");
+    $("#api-mcp-area")?.classList.toggle("hidden", r.value !== "mcp");
+    $("#api-claude-area")?.classList.toggle("hidden", r.value !== "claude");
+    $("#api-openai-area")?.classList.toggle("hidden", r.value !== "openai");
     msg("", true);
     try {
       refresh(await api("/api/api-settings", { method: "PUT", body: { mode: r.value } }));
       if (r.value === "openai" && !app.apiStatus.ready) msg("Pick a provider, paste its key, load its models and choose one, then press Save & use.", true);
     } catch (err) { toast(err.message); }
   });
+
+  if (host) return;
 
   // ----- Claude Code
   const showSeen = async () => {
@@ -630,7 +675,7 @@ function wireApiBlock() {
     msg(t.message, t.ok);
   });
   $("#btn-key-clear")?.addEventListener("click", async () => {
-    if (!confirm("Remove the saved Claude API key from this computer?")) return;
+    if (!(await ask("Remove the saved Claude API key from this computer?", "Remove key"))) return;
     refresh(await api("/api/api-settings", { method: "PUT", body: { clearKey: true } }));
     openApiSettings();
   });
@@ -680,7 +725,7 @@ function wireOpenAI(msg, refresh) {
     } catch (err) { msg(err.message, false); }
   });
   $("#btn-oai-clear")?.addEventListener("click", async () => {
-    if (!confirm("Remove the saved key for this provider from this computer?")) return;
+    if (!(await ask("Remove the saved key for this provider from this computer?", "Remove key"))) return;
     refresh(await api("/api/api-settings", { method: "PUT", body: { openai: { clearKey: true } } }));
     openApiSettings();
   });
@@ -693,10 +738,11 @@ function openApiSettings() {
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-open-api]")) openApiSettings();
 });
-$("#btn-try-demo").addEventListener("click", async () => {
+for (const b of $$(".try-demo")) b.addEventListener("click", async () => {
   try {
     app.apiStatus = await api("/api/api-settings", { method: "PUT", body: { mode: "demo" } });
     renderApiStatus();
+    if (host) { $("#hosted-card").classList.add("hidden"); newSessionDialog(); }
   } catch (err) { toast(err.message); }
 });
 
@@ -721,8 +767,8 @@ $("#btn-settings").addEventListener("click", async () => {
         <label>Specialist model<select name="agentModel">${opt(MODELS, st.agentModel)}</select></label>
         <label>Specialist effort<select name="agentEffort">${opt(EFFORTS, st.agentEffort)}</select></label>
       </div>
-      <p class="tiny muted">${app.apiStatus.mode === "openai" ? `<b>These model choices are not used right now:</b> agents run on ${esc(app.apiStatus.label)} (<a href="#" data-open-api>change</a>).` : app.apiStatus.mode === "mcp" ? `<b>Budget, model and effort are not used right now:</b> Claude Code decides them (<a href="#" data-open-api>change</a>).` : `Models run on your Claude API key (<a href="#" data-open-api>${app.apiStatus.mode === "demo" ? "currently Demo mode" : "change"}</a>).`} Claude Opus 5.6 needs your organization to have 30-day data retention; if a request is refused for that, pick another model.</p>
-      <p class="tiny muted">Spent so far: $${s.usage.costUsd.toFixed(2)} over ${s.usage.calls} model calls (${(s.usage.inputTokens / 1000).toFixed(0)}k in / ${(s.usage.outputTokens / 1000).toFixed(0)}k out, ${(s.usage.cacheReadTokens / 1000).toFixed(0)}k cached).</p>
+      <p class="tiny muted">${host ? `${esc(HOSTED_SPEND)} Effort above high runs as high here.` : app.apiStatus.mode === "openai" ? `<b>These model choices are not used right now:</b> agents run on ${esc(app.apiStatus.label)} (<a href="#" data-open-api>change</a>).` : app.apiStatus.mode === "mcp" ? `<b>Budget, model and effort are not used right now:</b> Claude Code decides them (<a href="#" data-open-api>change</a>).` : `Models run on your Claude API key (<a href="#" data-open-api>${app.apiStatus.mode === "demo" ? "currently Demo mode" : "change"}</a>).`}${host ? "" : " Claude Opus 5.6 needs your organization to have 30-day data retention; if a request is refused for that, pick another model."}</p>
+      <p class="tiny muted">${onPlan() ? "Estimated so far" : "Spent so far"}: $${s.usage.costUsd.toFixed(2)} over ${s.usage.calls} model calls (${(s.usage.inputTokens / 1000).toFixed(0)}k in / ${(s.usage.outputTokens / 1000).toFixed(0)}k out, ${(s.usage.cacheReadTokens / 1000).toFixed(0)}k cached).</p>
       <div class="modal-actions"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div>
     </form>
     ${emergencyBlock()}`);
@@ -806,13 +852,27 @@ function startDevReload() {
   es.onerror = () => set("⟳ server restarting…", "wait");
 }
 
+// ===================================================================== one-page web version
+if (host) {
+  document.body.classList.add("hosted");
+  addEventListener("gf-toast", (e) => toast(e.detail));
+  addEventListener("gf-status", (e) => { app.apiStatus = e.detail; renderApiStatus(); });
+  $("#btn-download-project").addEventListener("click", () => host.downloadProject(app.session.id).catch((e) => toast(e.message)));
+  // A new version reloads the page: come back to the same session, with the unsent message.
+  const hot = window.claude?.hot;
+  hot?.snapshot?.(() => ({ hash: location.hash, draft: $("#chat-input").value }));
+  if (hot?.data?.hash && !location.hash) location.hash = hot.data.hash;
+  if (hot?.data?.draft) $("#chat-input").value = hot.data.draft;
+}
+if (narrow.matches) app.activeTab = "chat";
+
 // ===================================================================== boot
 async function boot() {
   const me = await api("/api/me");
   app.apiStatus = me.api;
   renderApiStatus();
   if (me.dev) startDevReload();
-  const m = location.hash.match(/^#\/s\/([a-z0-9-]+)/);
+  const m = location.hash.match(/^#(?:\/s\/|s-)([a-z0-9-]+)/);
   if (m) {
     try { return await openSession(m[1]); } catch { location.hash = ""; }
   }

@@ -129,6 +129,13 @@ export class ClaudeProvider implements ModelProvider {
   }
 }
 
+/** An error a provider has already explained in plain words. Never retried automatically. */
+export class ProviderError extends Error {
+  constructor(message: string, readonly fatal: boolean) {
+    super(message);
+  }
+}
+
 export class AbortedError extends Error {
   constructor() {
     super("aborted");
@@ -148,7 +155,7 @@ export async function callModel(provider: ModelProvider, o: CallOptions): Promis
       return await provider.call(o);
     } catch (err) {
       if (o.signal.aborted) throw new AbortedError();
-      if (err instanceof Anthropic.APIError || attempts++ >= 2) throw err;
+      if (err instanceof Anthropic.APIError || err instanceof ProviderError || attempts++ >= 2) throw err;
     }
   }
 }
@@ -210,6 +217,7 @@ export function toolUses(msg: ModelMessage): ToolUseBlock[] {
 // ---------- errors ----------
 /** Errors no retry can fix: the studio should stop and tell the Director. */
 export function isFatalApiError(err: unknown): boolean {
+  if (err instanceof ProviderError) return err.fatal;
   if (err instanceof OpenAICompatError) return err.status === 401 || err.status === 403 || err.status === 404;
   return (
     err instanceof Anthropic.AuthenticationError ||
@@ -222,6 +230,7 @@ export function isFatalApiError(err: unknown): boolean {
 /** Turn an SDK error into one plain sentence that says what to do. */
 export function describeApiError(err: unknown, model?: string): string {
   const detail = err instanceof Error ? err.message : String(err);
+  if (err instanceof ProviderError) return detail;
   if (err instanceof OpenAICompatError) {
     if (err.status === 401) return `The AI provider rejected the API key. Open Settings → AI provider and check the key. (${detail})`;
     if (err.status === 403) return `The AI provider refused access${model ? ` to ${model}` : ""}. Check the key's plan or credits. (${detail})`;

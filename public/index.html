@@ -23,7 +23,11 @@
       <div class="connect-icon">🔌</div>
       <div class="connect-text"><b>Connect GameForge to an AI provider</b><div class="muted tiny">Use your Claude Pro or Max plan through Claude Code, or paste a Claude API key or a key for an OpenAI-compatible provider such as OpenCode. Keys are saved only on this computer. Or try the studio first in Demo mode, which uses scripted agents and makes no API calls.</div></div>
       <button class="btn primary" data-open-api>Connect AI provider</button>
-      <button class="btn" id="btn-try-demo">Try Demo mode</button>
+      <button class="btn try-demo">Try Demo mode</button>
+    </div>
+    <div id="hosted-card" class="connect-card hidden">
+      <div class="connect-text"><b>Your agents run on your Claude plan</b><div class="muted tiny">Nothing to install and no API key. A whole game takes many calls, so it can use a good part of your limits. To see every step first, the demo builds a small sample game with scripted agents.</div></div>
+      <button class="btn try-demo">Try the demo first</button>
     </div>
     <div id="session-grid" class="session-grid"></div>
   </main>
@@ -57,6 +61,7 @@
     </aside>
     <main class="work-panel">
       <nav class="tabs" id="work-tabs">
+        <button class="tab chat-tab" data-tab="chat">Chat</button>
         <button class="tab active" data-tab="gdd">GDD</button>
         <button class="tab" data-tab="board">Production</button>
         <button class="tab" data-tab="team">Team</button>
@@ -71,7 +76,7 @@
         <div class="files-wrap"><ul id="file-list" class="file-list"></ul><pre id="file-view" class="file-view muted">Select a file</pre></div>
       </div>
       <div class="tab-body hidden" id="tab-play">
-        <div class="play-bar"><button class="btn" id="btn-reload-game">↻ Reload</button><a class="btn ghost" id="btn-open-game" target="_blank" rel="noopener">Open in new tab</a><span class="muted tiny">Click the game to give it keyboard focus.</span></div>
+        <div class="play-bar"><button class="btn" id="btn-reload-game">↻ Reload</button><a class="btn ghost" id="btn-open-game" target="_blank" rel="noopener">Open in new tab</a><button class="btn" id="btn-download-project">⬇ Download project</button><span class="muted tiny">Click the game to give it keyboard focus.</span></div>
         <div id="game-errors" class="game-errors hidden"></div>
         <iframe id="game-frame" class="game-frame" sandbox="allow-scripts" title="Game preview"></iframe>
       </div>

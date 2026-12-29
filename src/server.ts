@@ -5,15 +5,13 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { installDevReload } from "./dev.js";
 import { Studio, type SessionRunner } from "./cos.js";
-import { DEFAULT_MODEL, type ContentBlock } from "./llm.js";
+import { DEFAULT_MODEL } from "./llm.js";
 import { ApiConfig, type ApiMode, type OpenAIChange } from "./apiconfig.js";
 import { mcpHandler } from "./mcp.js";
 import { closeAll, subscribe } from "./events.js";
-import { activityFile, DATA_DIR, isValidId, listSessionIds, loadSession, readJsonSync, sessionDir, writeFileAtomic, writeJson } from "./store.js";
-import { DEPARTMENTS, ROLES } from "./roster.js";
-import { loadSkills } from "./skills.js";
+import { activityFile, DATA_DIR, isValidId, listSessionIds, loadSession, readJsonSync, sessionDir, writeJson } from "./store.js";
+import { applySettings, LOCAL_OWNER, newSession, NO_GAME_HTML, rosterInfo, sessionSummary, withPreviewShim } from "./studioapi.js";
 import { gddToMarkdown } from "./gdd.js";
-import type { Autonomy, SessionSettings } from "./types.js";
 
 const PORT = Number(process.env.PORT ?? 4173);
 const HOST = process.env.HOST ?? "127.0.0.1";
@@ -24,7 +22,6 @@ const DEV = process.env.GAMEFORGE_DEV === "1" || argv.includes("--dev");
 const DEV_RESTART_REASON = "Dev server restart";
 
 // GameForge is a local, single-user program: no accounts, one owner.
-const LOCAL_OWNER = "local";
 const api = new ApiConfig(DEMO);
 const studio = new Studio(api, () => api.mode === "mcp");
 const recovered = studio.recoverCrashed();
@@ -158,11 +155,7 @@ app.post("/api/api-settings/test", wrap(async (req, res) => {
 
 // ---------------------------------------------------------------- studio info
 app.get("/api/roster", (_req, res) => {
-  const skills = loadSkills();
-  res.json({
-    departments: DEPARTMENTS,
-    roles: ROLES.map((r) => ({ ...r, skills: r.skills.map((n) => ({ name: n, description: skills.get(n)?.description ?? "" })) })),
-  });
+  res.json(rosterInfo());
 });
 
 // ---------------------------------------------------------------- sessions
@@ -177,56 +170,13 @@ function owned(req: express.Request, res: express.Response): SessionRunner | nul
 }
 
 app.get("/api/sessions", (_req, res) => {
-  res.json(
-    studio.list().map((s) => ({
-      id: s.id,
-      title: s.title,
-      phase: s.phase,
-      status: s.status,
-      statusDetail: s.statusDetail,
-      updatedAt: s.updatedAt,
-      createdAt: s.createdAt,
-      tasksDone: s.tasks.filter((t) => t.status === "done").length,
-      tasksTotal: s.tasks.length,
-      costUsd: s.usage.costUsd,
-    })),
-  );
+  res.json(studio.list().map(sessionSummary));
 });
 
 app.post("/api/sessions", wrap(async (req, res) => {
   if (!api.status().ready) throw new Error("Connect an AI provider first (⚙ Settings → AI provider), or switch to Demo mode.");
-  const mode = req.body.mode === "upload" ? "upload" : "scratch";
-  const autonomy: Autonomy = ["supervised", "semi", "full"].includes(req.body.autonomy) ? req.body.autonomy : "semi";
-  const runner = await studio.create(LOCAL_OWNER, String(req.body.title ?? "").slice(0, 80), autonomy);
+  const { runner, content } = await newSession(studio, req.body ?? {});
   const s = runner.state;
-  s.gddSource = "interview";
-  let content: ContentBlock[];
-  if (mode === "upload") {
-    const name = String(req.body.fileName ?? "gdd.md").replace(/[^\w.\- ]/g, "_").slice(0, 100);
-    const b64 = String(req.body.fileBase64 ?? "");
-    if (!b64) throw new Error("No file uploaded");
-    const buf = Buffer.from(b64, "base64");
-    if (buf.length > 20 * 1024 * 1024) throw new Error("File too large (20 MB max)");
-    await writeFileAtomic(path.join(sessionDir(s.id), "uploads", name), buf);
-    s.gddSource = "upload";
-    s.uploadedGdd = name;
-    const intro = `[Studio system] New session "${s.title}". The Director uploaded their own GDD ("${name}"). Reformat it into the studio's GDD sections with update_gdd_section, keeping their intent and wording. Then greet them, summarise what you captured, and ask about the gaps. If the document clearly names the game, set the title.`;
-    if (/\.pdf$/i.test(name)) {
-      content = [{ type: "document", source: { type: "base64", media_type: "application/pdf", data: b64 }, title: name }, { type: "text", text: intro }];
-    } else {
-      const text = buf.toString("utf8");
-      if (text.includes("\u0000")) throw new Error("Upload a text, markdown or PDF file");
-      content = [{ type: "text", text: `${intro}\n\n<uploaded_gdd name="${name}">\n${text}\n</uploaded_gdd>` }];
-    }
-  } else {
-    content = [{
-      type: "text",
-      text: `[Studio system] New session "${s.title}". The Director wants to build a new game from scratch.${
-        req.body.idea ? ` Their opening idea: ${String(req.body.idea).slice(0, 4000)}` : ""
-      } Greet them in two or three sentences, explain how the studio will work together (GDD -> plan -> production with your team, with approval gates), then start the GDD interview with the first section.`,
-    }];
-  }
-  await runner.save();
   if (api.mode === "mcp") {
     // Claude Code reads the upload through read_uploaded_gdd; everything else is waiting in its inbox.
     const last = content[content.length - 1];
@@ -298,17 +248,7 @@ app.post("/api/sessions/:id/resume", wrap(async (req, res) => {
 app.patch("/api/sessions/:id/settings", wrap(async (req, res) => {
   const r = owned(req, res);
   if (!r) return;
-  const st = r.state.settings;
-  const b = req.body as Partial<SessionSettings> & { title?: string };
-  const efforts = ["low", "medium", "high", "xhigh", "max"];
-  if (b.autonomy && ["supervised", "semi", "full"].includes(b.autonomy)) st.autonomy = b.autonomy;
-  if (typeof b.budgetUsd === "number" && b.budgetUsd >= 0 && b.budgetUsd <= 10_000) st.budgetUsd = b.budgetUsd;
-  if (typeof b.cosModel === "string" && /^claude-[a-z0-9-]+$/.test(b.cosModel)) st.cosModel = b.cosModel;
-  if (typeof b.agentModel === "string" && /^claude-[a-z0-9-]+$/.test(b.agentModel)) st.agentModel = b.agentModel;
-  if (b.cosEffort && efforts.includes(b.cosEffort)) st.cosEffort = b.cosEffort;
-  if (b.agentEffort && efforts.includes(b.agentEffort)) st.agentEffort = b.agentEffort;
-  if (typeof b.maxParallelAgents === "number") st.maxParallelAgents = Math.min(6, Math.max(1, Math.round(b.maxParallelAgents)));
-  if (typeof b.title === "string" && b.title.trim()) r.state.title = b.title.trim().slice(0, 80);
+  const st = applySettings(r, req.body);
   await r.save();
   res.json(st);
 }));
@@ -343,18 +283,6 @@ app.post("/api/emergency-checkpoint", wrap(async (_req, res) => {
 }));
 
 // ---------------------------------------------------------------- game preview
-// Injected into the previewed index.html only (never into the project files):
-// the sandboxed iframe has no storage, so give the game in-memory storage, and
-// report runtime errors to the studio UI.
-const PREVIEW_SHIM = `<script>(function(){
-function mem(){var d={};return{getItem:function(k){return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null},setItem:function(k,v){d[k]=String(v)},removeItem:function(k){delete d[k]},clear:function(){d={}},key:function(i){var k=Object.keys(d);return i<k.length?k[i]:null},get length(){return Object.keys(d).length}}}
-["localStorage","sessionStorage"].forEach(function(n){try{window[n].getItem("x")}catch(e){try{Object.defineProperty(window,n,{value:mem(),configurable:true})}catch(_){}}});
-function report(m){try{parent.postMessage({gameforge:"error",message:String(m).slice(0,500)},"*")}catch(_){}}
-addEventListener("error",function(e){report((e.message||"Error")+(e.filename?" ("+e.filename.split("/").slice(-2).join("/")+":"+e.lineno+")":""))});
-addEventListener("unhandledrejection",function(e){report("Unhandled promise rejection: "+(e.reason&&e.reason.message||e.reason))});
-})();</script>`;
-const NO_GAME_HTML = `<body style="margin:0;height:100vh;display:grid;place-items:center;background:#0b0d17;color:#8d92b8;font:14px system-ui">No index.html yet - the team hasn't built a playable entry point.</body>`;
-
 app.use("/play/:id/:key", (req, res, next) => {
   const id = String(req.params.id);
   if (!isValidId(id) || playKeys[id] !== req.params.key) {
@@ -371,9 +299,7 @@ app.use("/play/:id/:key", (req, res, next) => {
         res.status(404).type("html").send(NO_GAME_HTML);
         return;
       }
-      const at = html.search(/<head[^>]*>/i);
-      const out = at >= 0 ? html.replace(/<head[^>]*>/i, (m) => m + PREVIEW_SHIM) : PREVIEW_SHIM + html;
-      res.type("html").send(out);
+      res.type("html").send(withPreviewShim(html));
     });
     return;
   }

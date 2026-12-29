@@ -11,7 +11,7 @@ export const DATA_DIR = path.resolve(process.env.GAMEFORGE_DATA ?? "data");
 export const SESSIONS_DIR = path.join(DATA_DIR, "sessions");
 fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 
-export async function writeFileAtomic(file: string, data: string | Buffer): Promise<void> {
+export async function writeFileAtomic(file: string, data: string | Uint8Array): Promise<void> {
   await fsp.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   const fh = await fsp.open(tmp, "w");

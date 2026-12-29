@@ -73,6 +73,16 @@ In dev mode:
 
 GameForge is a local, single-user program: there is no sign-in. It only answers requests addressed to this computer.
 
+## Web version (Claude artifact)
+
+`npm run build:web` builds GameForge into one web page in `dist-web/`, made to be published as a Claude artifact. It runs the same Chief of Staff, specialists, gates and checkpoints inside the page:
+
+- Agents run on the viewer's own Claude plan (or in Demo mode), so there is no key and nothing to install.
+- Games are saved in that browser only. Use **Download project** in the Play tab to keep a copy.
+- It can't read PDFs, use API keys or connect to Claude Code. Use the local app for those.
+
+The browser stand-ins for the disk, the API and the server are in `web/`.
+
 ## Models and cost
 
 The Chief of Staff makes the decisions, so it gets the strongest model. Specialists get a clear brief, their skills and a review, so they run on a model that costs about half as much per task.
